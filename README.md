@@ -12,8 +12,7 @@ stuttering forever; where it fails, abort. Aeneas's specifications give the step
 rely-guarantee triples, so the sequential code is verified with Aeneas and the threads with
 `rg-algebra`.
 
-Aeneas's functions see only the data they are given; once threads share a state, Aeneas has no
-logic for who owns which part of it. Run on the part a lens focuses on (`RGAeneas.ofRustAt`), a
+Run on the part a lens focuses on (`RGAeneas.ofRustAt`), a
 function's Aeneas specification gives its separation-logic specification (`ofRustAt_sl`): from
 `l ↦ₐ v` with any frame, to `l ↦ₐ w`, the frame kept. Threads owning separate parts then compose
 by separating conjunction, by `rg_vcgen`, with no relies or guarantees written. The parts need not
@@ -21,7 +20,7 @@ be heap cells: a lens per field of a Rust structure makes each field a part to o
 that changes one field runs as that field's step (`ofRust_eq_ofRustAt`). Specifications are
 families over frames, written out, with `sep-rg`'s notation for each member:
 `∀ R, ⊢ₛ ⦃P * R⦄ m ⦃Q * R⦄`, and `∀ R, ⊢ₛ[owning l, R] ⦃P * R⦄ m ⦃Q * R⦄` for a step owning the
-focus of `l`. That a program can be framed is proved for each, not a rule of the logic.
+focus of `l`.
 
 | Library | What it holds |
 | --- | --- |
