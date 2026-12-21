@@ -1,0 +1,95 @@
+import SepRG
+import RGAeneas.Step
+
+/-!
+# Rust code on a part of a shared state, by separation logic
+
+Aeneas's functions see only the data they are given: safe Rust's ownership is compiled away into
+passing values. Once data is shared, several threads on parts of one state, Aeneas has no logic
+for who owns which part, nor for what a function leaves alone. `sep-rg` has: points-to through
+any lens (`l ↦ₐ v`), specifications that are families over frames, and threads composed by
+separating conjunction (`SepRG.rgTriple_par_sep`), which `rg_vcgen` applies.
+
+Here Aeneas code runs on the part of the state a lens focuses on (`RGAeneas.ofRustAt`), and its
+Aeneas specification gives the separation-logic specification of the step
+(`RGAeneas.ofRustAt_sl`): from `l ↦ₐ v` with any frame, it ends in `l ↦ₐ w` for some `w` the
+specification allows, the frame kept. The step owns `l`'s focus: it relies on the environment
+leaving it alone, and changes nothing else.
+
+## Main definitions
+
+* `RGAeneas.onLens l f` : `f` on `l`'s focus, the rest of the state kept.
+* `RGAeneas.ofRustAt l f` : it, as an atomic step.
+
+## Main results
+
+* `RGAeneas.ofRustAt_sl` : the step's separation-logic specification, from Aeneas's `spec`.
+-/
+
+namespace RGAeneas
+
+open Aeneas.Std Result
+open RGAlgebra SepAlg SepRG Optics PointedResource closedResource
+
+variable {σ β α : Type} {C : Type*} [RelyGuaranteeAlgebra C] [Tests C (Set σ)] [SyncSteps C σ]
+
+/-- Any change of a focus. -/
+def AnyChange {β : Type} (_ _ : β) : Prop := True
+
+instance {β : Type} : Std.Refl (@AnyChange β) := ⟨fun _ => trivial⟩
+
+@[simp] theorem anyChange {β : Type} (a b : β) : AnyChange a b := trivial
+
+/-- `f` on the focus of `l`, the rest of the state kept. -/
+def onLens (l : LawfulLens σ β) (f : β → Result (α × β)) (s : σ) : Result (α × σ) := do
+  let y ← f (l.get s)
+  ok (y.1, l.set s y.2)
+
+/-- Rust code translated by Aeneas, as an atomic step on the focus of `l`. -/
+noncomputable def ofRustAt (l : LawfulLens σ β) (f : β → Result (α × β)) : Comp C α :=
+  ofRust (onLens l f)
+
+/-- Where it returns, it wrote the focus. -/
+theorem onLens_eq_ok {l : LawfulLens σ β} {f : β → Result (α × β)} {s s' : σ} {a : α}
+    (h : onLens l f s = ok (a, s')) : ∃ w, f (l.get s) = ok (a, w) ∧ s' = l.set s w := by
+  unfold onLens at h
+  cases hx : f (l.get s) with
+  | ret y =>
+    rw [hx, bind_ok] at h
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    exact ⟨y.2, rfl, rfl⟩
+  | vis e k => simp_all
+  | div => simp_all
+
+/-- **The separation-logic specification of Aeneas code on a part of the state**: from the
+focus `l ↦ₐ v`, with any frame `R`, where Aeneas's specification of `f` at `v` holds, the step ends
+in `l ↦ₐ w` for some `w` it allows, with the frame. It relies on the environment leaving the
+focus alone, keeping `R`, and changes only the focus. -/
+theorem ofRustAt_sl [Nonempty α] {l : LawfulLens σ β} {f : β → Result (α × β)} {v : β}
+    {Q : α → β → Prop} (hf : WP.spec (f v) fun y => Q y.1 y.2) :
+    ∀ R, Comp.RGTriple (frameRely (lensFixed l) R) (lensMoves l AnyChange)
+      (embed ((l ↦ₐ v) * R)) (ofRustAt (C := C) l f)
+      fun a => embed ((⨆ w, ⌜Q a w⌝ * (l ↦ₐ w)) * R) := by
+  intro R
+  have hfix : ∀ x ∈ frameRely (lensFixed l) R, l.get x.2 = l.get x.1 :=
+    fun x hx => frameRely_subset hx
+  refine ofRust_rgTriple (fun x (hx : x.1 = x.2) => ⟨l.get x.1, trivial, ?_⟩)
+    (fun s a s' h => ?_) (stable_of_frame stableFrame_frameRely rfl (local_pt hfix))
+    (fun a => stable_of_frame stableFrame_frameRely rfl
+      (local_iSup fun w => local_sep (local_pureA _) (local_pt hfix))) fun s hs => ?_
+  · rw [l.set_get, hx]
+  · obtain ⟨w, -, hs'⟩ := onLens_eq_ok h
+    exact ⟨w, trivial, hs'⟩
+  · have hv : l.get s = v := get_of_focus rfl hs
+    unfold onLens
+    rw [hv]
+    refine WP.spec_bind hf fun y hy => ?_
+    rw [WP.spec_ok]
+    have hw : l.set s y.2 ∈ embed ((l ↦ₐ y.2) * R) :=
+      lensWrite_subset_slRel l (fun _ => y.2) v (show (s, l.set s y.2) ∈ lensWrite l _ from rfl)
+        R hs
+    refine embed_mono ?_ hw
+    gcongr
+    exact le_iSup_of_le y.2 (pureA_sep_of hy _).ge
+
+end RGAeneas

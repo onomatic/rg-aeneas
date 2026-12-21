@@ -1,0 +1,35 @@
+name = "rg_aeneas"
+version = "0.1.0"
+keywords = ["math"]
+defaultTargets = ["RGAeneas", "RGAeneasTest"]
+
+[leanOptions]
+pp.unicode.fun = true # pretty-prints `fun a ↦ b`
+relaxedAutoImplicit = false
+weak.linter.mathlibStandardSet = true
+weak.linter.style.header = false # no copyright headers: these are not Mathlib files
+maxSynthPendingDepth = 3
+
+# rg-algebra first: its Mathlib is the one used. Aeneas's Lean library asks for Mathlib v4.36.0
+# and builds unchanged on rg-algebra's.
+[[require]]
+name = "rg_algebra"
+git = "https://github.com/onomatic/rg-algebra"
+rev = "main"
+
+[[require]]
+name = "sep_rg"
+git = "https://github.com/onomatic/sep-rg"
+rev = "main"
+
+[[require]]
+name = "aeneas"
+git = "https://github.com/AeneasVerif/aeneas"
+rev = "6aaefc2be07fd1dc53a4074c383c29b33ff369fb"
+subDir = "backends/lean"
+
+[[lean_lib]]
+name = "RGAeneas"
+
+[[lean_lib]]
+name = "RGAeneasTest"
