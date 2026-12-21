@@ -60,9 +60,8 @@ noncomputable def doubleCell (i : ℕ) : Comp C Unit := ofRustAt (funLens i) (on
 /-- Bumping a cell holding 0 leaves it holding 1, whatever else the heap holds. -/
 @[rg_spec]
 theorem bumpCell_sl (i : ℕ) :
-    ∀ R, Comp.RGTriple (frameRely (lensFixed (funLens i)) R) (lensMoves (funLens i) AnyChange)
-      (embed ((funLens i ↦ₐ 0#u32) * R)) (bumpCell (C := C) i)
-      fun _ => embed ((⨆ w : U32, ⌜w.val = 1⌝ * (funLens i ↦ₐ w)) * R) :=
+    ∀ R, ⊢ₛ[owning funLens i, R] ⦃(funLens i ↦ₐ 0#u32) * R⦄ bumpCell (C := C) i
+      ⦃(⨆ w : U32, ⌜w.val = 1⌝ * (funLens i ↦ₐ w)) * R⦄ :=
   ofRustAt_sl (Q := fun _ (w : U32) => w.val = 1) (by
     unfold onCell
     step with incr_spec
@@ -71,9 +70,8 @@ theorem bumpCell_sl (i : ℕ) :
 /-- Doubling a cell holding 3 and adding one leaves it holding 7, whatever else the heap holds. -/
 @[rg_spec]
 theorem doubleCell_sl (i : ℕ) :
-    ∀ R, Comp.RGTriple (frameRely (lensFixed (funLens i)) R) (lensMoves (funLens i) AnyChange)
-      (embed ((funLens i ↦ₐ 3#u32) * R)) (doubleCell (C := C) i)
-      fun _ => embed ((⨆ w : U32, ⌜w.val = 7⌝ * (funLens i ↦ₐ w)) * R) :=
+    ∀ R, ⊢ₛ[owning funLens i, R] ⦃(funLens i ↦ₐ 3#u32) * R⦄ doubleCell (C := C) i
+      ⦃(⨆ w : U32, ⌜w.val = 7⌝ * (funLens i ↦ₐ w)) * R⦄ :=
   ofRustAt_sl (Q := fun _ (w : U32) => w.val = 7) (by
     unfold onCell
     step with mul2_add1_spec
@@ -85,22 +83,21 @@ variable [InfiniteSync C Heap]
 beside any frame, bumping cell 0 in parallel with doubling cell 1 ends with them holding 1 and 7,
 the frame kept, and no thread panics. -/
 theorem bump_and_double :
-    ∀ R, Comp.RGTriple (Set.diagonal Heap) Set.univ
-      (embed ((funLens 0 ↦ₐ 0#u32) * (funLens 1 ↦ₐ 3#u32) * R))
-      (Comp.par (bumpCell (C := C) 0) (doubleCell 1))
-      fun _ => embed ((⨆ w : U32, ⌜w.val = 1⌝ * (funLens 0 ↦ₐ w)) *
-        (⨆ w : U32, ⌜w.val = 7⌝ * (funLens 1 ↦ₐ w)) * R) := by
+    ∀ R, ⊢ₛ ⦃(funLens 0 ↦ₐ 0#u32) * (funLens 1 ↦ₐ 3#u32) * R⦄
+      Comp.par (bumpCell (C := C) 0) (doubleCell 1)
+      ⦃(⨆ w : U32, ⌜w.val = 1⌝ * (funLens 0 ↦ₐ w)) *
+        (⨆ w : U32, ⌜w.val = 7⌝ * (funLens 1 ↦ₐ w)) * R⦄ := by
   rg_vcgen
   -- `rg_vcgen` leaves the threads' results, elements of `Unit`, to name.
   all_goals exact ()
 
 /-- Over runs, the library's semantics. -/
-example : ∀ R, Comp.RGTriple (Set.diagonal Heap) Set.univ
-    (embed ((funLens 0 ↦ₐ 0#u32) * (funLens 1 ↦ₐ 3#u32) * R))
-    (Comp.par (bumpCell (C := Obs.Cmd (Obs.Flagged.fails (Obs.Runs Heap Obs.Agent))) 0)
-      (doubleCell 1))
-    fun _ => embed ((⨆ w : U32, ⌜w.val = 1⌝ * (funLens 0 ↦ₐ w)) *
-      (⨆ w : U32, ⌜w.val = 7⌝ * (funLens 1 ↦ₐ w)) * R) :=
+example :
+    ∀ R, ⊢ₛ ⦃(funLens 0 ↦ₐ 0#u32) * (funLens 1 ↦ₐ 3#u32) * R⦄
+      Comp.par (bumpCell (C := Obs.Cmd (Obs.Flagged.fails (Obs.Runs Heap Obs.Agent))) 0)
+        (doubleCell 1)
+      ⦃(⨆ w : U32, ⌜w.val = 1⌝ * (funLens 0 ↦ₐ w)) *
+        (⨆ w : U32, ⌜w.val = 7⌝ * (funLens 1 ↦ₐ w)) * R⦄ :=
   bump_and_double
 
 end RGAeneasTest.SLCells

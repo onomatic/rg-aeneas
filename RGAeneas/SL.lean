@@ -25,6 +25,11 @@ leaving it alone, and changes nothing else.
 
 * `RGAeneas.ofRustAt_sl` : the step's separation-logic specification, from Aeneas's `spec`.
 * `RGAeneas.ofRust_eq_ofRustAt` : code that touches only the focus is the step on it.
+
+## Notation
+
+* `⊢ₛ[owning l, R] ⦃A⦄ m ⦃b, B⦄` : `m` owns the focus of `l`, beside the frame `R`. A
+  specification is the family over frames, written out: `∀ R, ⊢ₛ[owning l, R] ⦃P * R⦄ m ⦃Q * R⦄`.
 -/
 
 namespace RGAeneas
@@ -40,6 +45,21 @@ def AnyChange {β : Type} (_ _ : β) : Prop := True
 instance {β : Type} : Std.Refl (@AnyChange β) := ⟨fun _ => trivial⟩
 
 @[simp] theorem anyChange {β : Type} (a b : β) : AnyChange a b := trivial
+
+/-- `⊢ₛ[owning l, R] ⦃A⦄ m ⦃b, B⦄`: `m` owns the focus of `l`, beside the frame `R`: under the
+environment leaving the focus alone and keeping `R`, changing only the focus, from `A` it ends in
+`B` of its result `b` (`sep-rg`'s `⊢ₛ[frameRely (lensFixed l) R, lensMoves l _] ⦃A⦄ m ⦃b, B⦄`). -/
+scoped syntax:lead "⊢ₛ[owning " term ", " term "] " "⦃" term "⦄ " term:55 " ⦃" ident ", " term "⦄" :
+  term
+
+/-- `⊢ₛ[owning l, R] ⦃A⦄ m ⦃B⦄`: the same, whatever the result. -/
+scoped syntax:lead "⊢ₛ[owning " term ", " term "] " "⦃" term "⦄ " term:55 " ⦃" term "⦄" : term
+
+macro_rules
+  | `(⊢ₛ[owning $l, $R] ⦃$p⦄ $m ⦃$b:ident, $q⦄) =>
+    `(⊢ₛ[SepRG.frameRely (SepRG.lensFixed $l) $R, SepRG.lensMoves $l RGAeneas.AnyChange]
+      ⦃$p⦄ $m ⦃$b, $q⦄)
+  | `(⊢ₛ[owning $l, $R] ⦃$p⦄ $m ⦃$q⦄) => `(⊢ₛ[owning $l, $R] ⦃$p⦄ $m ⦃_b, $q⦄)
 
 /-- `f` on the focus of `l`, the rest of the state kept. -/
 def onLens (l : LawfulLens σ β) (f : β → Result (α × β)) (s : σ) : Result (α × σ) := do
@@ -75,9 +95,8 @@ in `l ↦ₐ w` for some `w` it allows, with the frame. It relies on the environ
 focus alone, keeping `R`, and changes only the focus. -/
 theorem ofRustAt_sl [Nonempty α] {l : LawfulLens σ β} {f : β → Result (α × β)} {v : β}
     {Q : α → β → Prop} (hf : WP.spec (f v) fun y => Q y.1 y.2) :
-    ∀ R, Comp.RGTriple (frameRely (lensFixed l) R) (lensMoves l AnyChange)
-      (embed ((l ↦ₐ v) * R)) (ofRustAt (C := C) l f)
-      fun a => embed ((⨆ w, ⌜Q a w⌝ * (l ↦ₐ w)) * R) := by
+    ∀ R, ⊢ₛ[owning l, R] ⦃(l ↦ₐ v) * R⦄ ofRustAt (C := C) l f
+      ⦃a, (⨆ w, ⌜Q a w⌝ * (l ↦ₐ w)) * R⦄ := by
   intro R
   have hfix : ∀ x ∈ frameRely (lensFixed l) R, l.get x.2 = l.get x.1 :=
     fun x hx => frameRely_subset hx

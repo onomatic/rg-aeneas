@@ -1,5 +1,6 @@
 import RGAeneas
 import RGAeneasTest.Wallet.Generated
+import Optics.Stdlib.Records
 import Obs
 
 /-!
@@ -13,8 +14,9 @@ Aeneas 557eff83):
     charon cargo --preset=aeneas
     aeneas -backend lean wallet.llbc
 
-Separation logic needs no heap: a lens per field (`balanceL`, `feesL`, `ownerL`) makes each
-field a part of the state to own, `balanceL ↦ₐ b` say. Each method changes only its field
+Separation logic needs no heap: a lens per field (`balanceLens`, `feesLens`, `ownerLens`, made by
+lean-optics's `derive_lenses`) makes each field a part of the state to own, `balanceLens ↦ₐ b`
+say. Each method changes only its field
 (`depositStep_eq`, `chargeStep_eq`, by unfolding Aeneas's code), so it runs as that field's step
 (`RGAeneas.ofRust_eq_ofRustAt`), and Aeneas's specification of what it does to the field gives
 its separation-logic specification, framing the other fields. Then two threads, one depositing
@@ -28,31 +30,12 @@ open Aeneas Aeneas.Std Result
 open RGAlgebra SepAlg SepRG Optics PointedResource closedResource RGAeneas
 open _root_.wallet
 
-/-! ### The fields, as lenses -/
+/-! ### The fields, as lenses
 
-/-- The balance. -/
-def balanceL : LawfulLens Wallet U32 where
-  get s := s.balance
-  set s v := { s with balance := v }
-  get_set _ _ := rfl
-  set_get _ := rfl
-  set_set _ _ _ := rfl
+`derive_lenses` (lean-optics) makes a lawful lens of each field: `balanceLens`, `feesLens`,
+`ownerLens`. -/
 
-/-- The fees. -/
-def feesL : LawfulLens Wallet U32 where
-  get s := s.fees
-  set s v := { s with fees := v }
-  get_set _ _ := rfl
-  set_get _ := rfl
-  set_set _ _ _ := rfl
-
-/-- The owner. -/
-def ownerL : LawfulLens Wallet U64 where
-  get s := s.owner
-  set s v := { s with owner := v }
-  get_set _ _ := rfl
-  set_get _ := rfl
-  set_set _ _ _ := rfl
+derive_lenses wallet.Wallet
 
 /-! ### Each method touches one field -/
 
@@ -79,12 +62,12 @@ def chargeFees (f : U32) : Result (Unit × U32) := do
 
 /-- `deposit` changes only the balance. -/
 theorem depositStep_eq (amount : U32) (s : Wallet) :
-    depositStep amount s = onLens balanceL (depositBalance amount) s := by
-  simp [depositStep, onLens, depositBalance, Wallet.deposit, balanceL]
+    depositStep amount s = onLens balanceLens (depositBalance amount) s := by
+  simp [depositStep, onLens, depositBalance, Wallet.deposit, balanceLens, Lens.mkLawful]
 
 /-- `charge` changes only the fees. -/
-theorem chargeStep_eq (s : Wallet) : chargeStep s = onLens feesL chargeFees s := by
-  simp [chargeStep, onLens, chargeFees, Wallet.charge, feesL]
+theorem chargeStep_eq (s : Wallet) : chargeStep s = onLens feesLens chargeFees s := by
+  simp [chargeStep, onLens, chargeFees, Wallet.charge, feesLens, Lens.mkLawful]
 
 /-! ### What they do, by Aeneas's `step` -/
 
@@ -114,40 +97,36 @@ noncomputable def charge : Comp C Unit := ofRust chargeStep
 /-- **Depositing owns the balance**: from the balance `b`, with any frame (the other fields, say),
 it ends with the balance `b + amount`, the frame kept. -/
 theorem deposit_sl (amount b : U32) (h : b.val + amount.val ≤ U32.max) :
-    ∀ R, Comp.RGTriple (frameRely (lensFixed balanceL) R) (lensMoves balanceL AnyChange)
-      (embed ((balanceL ↦ₐ b) * R)) (deposit (C := C) amount)
-      fun _ => embed ((⨆ w : U32, ⌜w.val = b.val + amount.val⌝ * (balanceL ↦ₐ w)) * R) := by
-  have e : (deposit amount : Comp C Unit) = ofRustAt balanceL (depositBalance amount) :=
+    ∀ R, ⊢ₛ[owning balanceLens, R] ⦃(balanceLens ↦ₐ b) * R⦄ deposit (C := C) amount
+      ⦃(⨆ w : U32, ⌜w.val = b.val + amount.val⌝ * (balanceLens ↦ₐ w)) * R⦄ := by
+  have e : (deposit amount : Comp C Unit) = ofRustAt balanceLens (depositBalance amount) :=
     ofRust_eq_ofRustAt (depositStep_eq amount)
   rw [e]
-  exact ofRustAt_sl (C := C) (l := balanceL) (f := depositBalance amount)
+  exact ofRustAt_sl (C := C) (l := balanceLens) (f := depositBalance amount)
     (Q := fun _ w => w.val = b.val + amount.val) (depositBalance_spec amount b h)
 
 /-- **Charging owns the fees**: from the fees `f`, with any frame, it ends with the fees
 `2 f + 1`, the frame kept. -/
 theorem charge_sl (f : U32) (h : 2 * f.val + 1 ≤ U32.max) :
-    ∀ R, Comp.RGTriple (frameRely (lensFixed feesL) R) (lensMoves feesL AnyChange)
-      (embed ((feesL ↦ₐ f) * R)) (charge (C := C))
-      fun _ => embed ((⨆ w : U32, ⌜w.val = 2 * f.val + 1⌝ * (feesL ↦ₐ w)) * R) := by
-  have e : (charge : Comp C Unit) = ofRustAt feesL chargeFees := ofRust_eq_ofRustAt chargeStep_eq
+    ∀ R, ⊢ₛ[owning feesLens, R] ⦃(feesLens ↦ₐ f) * R⦄ charge (C := C)
+      ⦃(⨆ w : U32, ⌜w.val = 2 * f.val + 1⌝ * (feesLens ↦ₐ w)) * R⦄ := by
+  have e : (charge : Comp C Unit) = ofRustAt feesLens chargeFees := ofRust_eq_ofRustAt chargeStep_eq
   rw [e]
-  exact ofRustAt_sl (C := C) (l := feesL) (f := chargeFees)
+  exact ofRustAt_sl (C := C) (l := feesLens) (f := chargeFees)
     (Q := fun _ w => w.val = 2 * f.val + 1) (chargeFees_spec f h)
 
 /-! ### Two threads on one wallet -/
 
 @[rg_spec]
 theorem deposit_five_sl :
-    ∀ R, Comp.RGTriple (frameRely (lensFixed balanceL) R) (lensMoves balanceL AnyChange)
-      (embed ((balanceL ↦ₐ 10#u32) * R)) (deposit (C := C) 5#u32)
-      fun _ => embed ((⨆ w : U32, ⌜w.val = 15⌝ * (balanceL ↦ₐ w)) * R) :=
+    ∀ R, ⊢ₛ[owning balanceLens, R] ⦃(balanceLens ↦ₐ 10#u32) * R⦄ deposit (C := C) 5#u32
+      ⦃(⨆ w : U32, ⌜w.val = 15⌝ * (balanceLens ↦ₐ w)) * R⦄ :=
   deposit_sl 5#u32 10#u32 (by scalar_tac)
 
 @[rg_spec]
 theorem charge_three_sl :
-    ∀ R, Comp.RGTriple (frameRely (lensFixed feesL) R) (lensMoves feesL AnyChange)
-      (embed ((feesL ↦ₐ 3#u32) * R)) (charge (C := C))
-      fun _ => embed ((⨆ w : U32, ⌜w.val = 7⌝ * (feesL ↦ₐ w)) * R) :=
+    ∀ R, ⊢ₛ[owning feesLens, R] ⦃(feesLens ↦ₐ 3#u32) * R⦄ charge (C := C)
+      ⦃(⨆ w : U32, ⌜w.val = 7⌝ * (feesLens ↦ₐ w)) * R⦄ :=
   charge_sl 3#u32 (by scalar_tac)
 
 variable [InfiniteSync C Wallet]
@@ -156,31 +135,30 @@ variable [InfiniteSync C Wallet]
 with any frame, depositing 5 beside charging ends with the balance 15 and the fees 7, the frame
 kept. Each thread owns its field. -/
 theorem deposit_and_charge :
-    ∀ R, Comp.RGTriple (Set.diagonal Wallet) Set.univ
-      (embed ((balanceL ↦ₐ 10#u32) * (feesL ↦ₐ 3#u32) * R))
-      (Comp.par (deposit (C := C) 5#u32) charge)
-      fun _ => embed ((⨆ w : U32, ⌜w.val = 15⌝ * (balanceL ↦ₐ w)) *
-        (⨆ w : U32, ⌜w.val = 7⌝ * (feesL ↦ₐ w)) * R) := by
+    ∀ R, ⊢ₛ ⦃(balanceLens ↦ₐ 10#u32) * (feesLens ↦ₐ 3#u32) * R⦄
+      Comp.par (deposit (C := C) 5#u32) charge
+      ⦃(⨆ w : U32, ⌜w.val = 15⌝ * (balanceLens ↦ₐ w)) *
+        (⨆ w : U32, ⌜w.val = 7⌝ * (feesLens ↦ₐ w)) * R⦄ := by
   rg_vcgen
   -- `rg_vcgen` leaves the threads' results, elements of `Unit`, to name.
   all_goals exact ()
 
-/-- The owner, in the frame, is untouched. -/
+/-- The owner, in the frame, is untouched: the specification's member at the frame
+`ownerLens ↦ₐ o`. -/
 theorem deposit_and_charge_owner (o : U64) :
-    Comp.RGTriple (Set.diagonal Wallet) Set.univ
-      (embed ((balanceL ↦ₐ 10#u32) * (feesL ↦ₐ 3#u32) * (ownerL ↦ₐ o)))
-      (Comp.par (deposit (C := C) 5#u32) charge)
-      fun _ => embed ((⨆ w : U32, ⌜w.val = 15⌝ * (balanceL ↦ₐ w)) *
-        (⨆ w : U32, ⌜w.val = 7⌝ * (feesL ↦ₐ w)) * (ownerL ↦ₐ o)) :=
-  deposit_and_charge _
+    ⊢ₛ ⦃(balanceLens ↦ₐ 10#u32) * (feesLens ↦ₐ 3#u32) * (ownerLens ↦ₐ o)⦄
+      Comp.par (deposit (C := C) 5#u32) charge
+      ⦃(⨆ w : U32, ⌜w.val = 15⌝ * (balanceLens ↦ₐ w)) *
+        (⨆ w : U32, ⌜w.val = 7⌝ * (feesLens ↦ₐ w)) * (ownerLens ↦ₐ o)⦄ :=
+  deposit_and_charge (ownerLens ↦ₐ o)
 
 /-- Over runs, the library's semantics. -/
-example (o : U64) : Comp.RGTriple (Set.diagonal Wallet) Set.univ
-    (embed ((balanceL ↦ₐ 10#u32) * (feesL ↦ₐ 3#u32) * (ownerL ↦ₐ o)))
-    (Comp.par (deposit (C := Obs.Cmd (Obs.Flagged.fails (Obs.Runs Wallet Obs.Agent))) 5#u32)
-      charge)
-    fun _ => embed ((⨆ w : U32, ⌜w.val = 15⌝ * (balanceL ↦ₐ w)) *
-      (⨆ w : U32, ⌜w.val = 7⌝ * (feesL ↦ₐ w)) * (ownerL ↦ₐ o)) :=
+example (o : U64) :
+    ⊢ₛ ⦃(balanceLens ↦ₐ 10#u32) * (feesLens ↦ₐ 3#u32) * (ownerLens ↦ₐ o)⦄
+      Comp.par (deposit (C := Obs.Cmd (Obs.Flagged.fails (Obs.Runs Wallet Obs.Agent))) 5#u32)
+        charge
+      ⦃(⨆ w : U32, ⌜w.val = 15⌝ * (balanceLens ↦ₐ w)) *
+        (⨆ w : U32, ⌜w.val = 7⌝ * (feesLens ↦ₐ w)) * (ownerLens ↦ₐ o)⦄ :=
   deposit_and_charge_owner o
 
 end RGAeneasTest.Wallet
