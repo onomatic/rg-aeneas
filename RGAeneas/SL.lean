@@ -24,6 +24,7 @@ leaving it alone, and changes nothing else.
 ## Main results
 
 * `RGAeneas.ofRustAt_sl` : the step's separation-logic specification, from Aeneas's `spec`.
+* `RGAeneas.ofRust_eq_ofRustAt` : code that touches only the focus is the step on it.
 -/
 
 namespace RGAeneas
@@ -48,6 +49,13 @@ def onLens (l : LawfulLens σ β) (f : β → Result (α × β)) (s : σ) : Resu
 /-- Rust code translated by Aeneas, as an atomic step on the focus of `l`. -/
 noncomputable def ofRustAt (l : LawfulLens σ β) (f : β → Result (α × β)) : Comp C α :=
   ofRust (onLens l f)
+
+/-- Code that touches only the focus of `l`, `f` on it, is the step on it: a method of a Rust
+structure that changes one field runs as that field's step. -/
+theorem ofRust_eq_ofRustAt {g : σ → Result (α × σ)} {l : LawfulLens σ β}
+    {f : β → Result (α × β)} (h : ∀ s, g s = onLens l f s) :
+    (ofRust g : Comp C α) = ofRustAt l f := by
+  rw [ofRustAt, show g = onLens l f from funext h]
 
 /-- Where it returns, it wrote the focus. -/
 theorem onLens_eq_ok {l : LawfulLens σ β} {f : β → Result (α × β)} {s s' : σ} {a : α}
