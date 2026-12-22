@@ -22,11 +22,10 @@ families over frames, written out, with `sep-rg`'s notation for each member:
 `∀ R, ⊢ₛ ⦃P * R⦄ m ⦃Q * R⦄`, and `∀ R, ⊢ₛ[owning l, R] ⦃P * R⦄ m ⦃Q * R⦄` for a step owning the
 focus of `l`.
 
-Aeneas verifies functions one at a time, each on its own state type. Two programs on different
-state types, an implementation and its specification, are related here by data refinement: a
-coupling between their states, each step of the one refining a step of the other
-(`rg-algebra`'s `CoupledRef`), and so what clients observe of the one is something they could
-observe of the other (`Implements`). Code that always returns runs as a padded step
+Two programs on different state types, an implementation and its specification, are related by
+data refinement: a coupling between their states, each step of the one refining a step of the
+other (`rg-algebra`'s `CoupledRef`), and so what clients observe of the one is something they
+could observe of the other (`Implements`). Code that always returns runs as a padded step
 (`run_ofRust`), which these rules compare.
 
 | Library | What it holds |
