@@ -2,6 +2,7 @@ import RGAeneasTest.Counters
 import RGAeneasTest.Diverge
 import RGAeneasTest.SLCells
 import RGAeneasTest.Wallet
+import RGAeneasTest.Parity
 
 /-!
 # What the package rests on

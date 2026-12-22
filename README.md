@@ -22,10 +22,17 @@ families over frames, written out, with `sep-rg`'s notation for each member:
 `∀ R, ⊢ₛ ⦃P * R⦄ m ⦃Q * R⦄`, and `∀ R, ⊢ₛ[owning l, R] ⦃P * R⦄ m ⦃Q * R⦄` for a step owning the
 focus of `l`.
 
+Aeneas verifies functions one at a time, each on its own state type. Two programs on different
+state types, an implementation and its specification, are related here by data refinement: a
+coupling between their states, each step of the one refining a step of the other
+(`rg-algebra`'s `CoupledRef`), and so what clients observe of the one is something they could
+observe of the other (`Implements`). Code that always returns runs as a padded step
+(`run_ofRust`), which these rules compare.
+
 | Library | What it holds |
 | --- | --- |
-| `RGAeneas` | The step (`ofRust`); a total triple from Aeneas's `spec` (`ofRust_rgTriple`), a partial one from its `dspec` (`ofRust_rgpTriple`); the step on a lens's focus and its separation-logic specification (`ofRustAt`, `ofRustAt_sl`) |
-| `RGAeneasTest` | Two threads each running Aeneas's translation of `demo::incr` on its own counter, by relies and guarantees; code that may run forever; threads running `incr` and `mul2_add1` on cells of a shared heap, by separation logic; a Rust structure (`rust/wallet`, translated by Aeneas unchanged) whose methods each change one field, two threads on one value owning a field each; each also over runs, `rg-algebra`'s semantics |
+| `RGAeneas` | The step (`ofRust`); a total triple from Aeneas's `spec` (`ofRust_rgTriple`), a partial one from its `dspec` (`ofRust_rgpTriple`); the step on a lens's focus and its separation-logic specification (`ofRustAt`, `ofRustAt_sl`); code that always returns as a padded step (`run_ofRust`) |
+| `RGAeneasTest` | Two threads each running Aeneas's translation of `demo::incr` on its own counter, by relies and guarantees; code that may run forever; threads running `incr` and `mul2_add1` on cells of a shared heap, by separation logic; a Rust structure (`rust/wallet`, translated by Aeneas unchanged) whose methods each change one field, two threads on one value owning a field each; data refinement between two Rust programs (`rust/parity`), a counter publishing its parity implementing a bit that flips; each also over runs, `rg-algebra`'s semantics |
 
 ## Building
 

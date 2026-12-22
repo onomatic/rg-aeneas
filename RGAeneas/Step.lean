@@ -25,6 +25,7 @@ the code's steps be in the guarantee, from any state.
 
 * `RGAeneas.ofRust_rgTriple` : a total triple from Aeneas's `spec`.
 * `RGAeneas.ofRust_rgpTriple` : a partial triple from Aeneas's `dspec`.
+* `RGAeneas.run_ofRust` : code that always returns runs as the padded step of its graph.
 -/
 
 namespace RGAeneas
@@ -55,6 +56,29 @@ abort. -/
 noncomputable def ofRust (f : σ → Result (α × σ)) : Comp C α :=
   Comp.spec fun a => RGAlgebra.idle ⨾ (assert (okSet f ∪ divSet f) ⨾
     (π (stepRel f a) ⨾ RGAlgebra.idle ⊔ τ (divSet f) ⨾ stutterForever σ))
+
+/-- **Code that always returns runs as the padded step of its graph**: it neither aborts nor runs
+forever. So it is compared with other programs, a refinement say, as a padded step. -/
+theorem run_ofRust (f : σ → Result (Unit × σ)) (h : ∀ s, ∃ y, f s = ok y) :
+    (ofRust f : Comp C Unit).run = RGAlgebra.pstep (stepRel f ()) := by
+  have hP : okSet f ∪ divSet f = Set.univ :=
+    Set.eq_univ_of_forall fun s => Or.inl (h s)
+  have hD : divSet f = (⊥ : Set σ) := by
+    ext s
+    simp only [Set.bot_eq_empty, Set.mem_empty_iff_false, iff_false]
+    intro hd
+    change f s = Result.div at hd
+    obtain ⟨y, hy⟩ := h s
+    rw [hd] at hy
+    simp at hy
+  have hQ : ∀ a : Unit, (RGAlgebra.idle ⨾ (assert (okSet f ∪ divSet f) ⨾
+      (π (stepRel f a) ⨾ RGAlgebra.idle ⊔ τ (divSet f) ⨾ stutterForever σ)) : C) =
+      RGAlgebra.pstep (stepRel f ()) := fun a => by
+    rw [hP, hD, assert_univ, test_bot, magic_seq, sup_bot_eq, nil_seq, RGAlgebra.pstep,
+      SeqAlgebra.seq_assoc]
+  rw [Comp.run_unit, ofRust, Comp.spec_ret]
+  simp only [hQ]
+  exact sup_eq_left.mpr (iSup_le fun _ => seq_bot_le _)
 
 /-- A step, then idling, is a padded step. -/
 theorem step_seq_idle_le (w : Set (σ × σ)) :
