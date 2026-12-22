@@ -4,13 +4,12 @@ Rust code translated by [Aeneas](https://github.com/AeneasVerif/aeneas), as step
 threads in [`rg-algebra`](https://github.com/onomatic/rg-algebra), with the separation logic of
 [`sep-rg`](https://github.com/onomatic/sep-rg), in Lean 4 with Mathlib.
 
-Aeneas translates safe sequential Rust to Lean functions into `Result`, which return, fail (a
-panic) or run forever, and proves their specifications with its own tactics. Here such a
-function on a state, `f : σ → Result (α × σ)`, runs as one atomic step of a thread
-(`RGAeneas.ofRust`): where it returns, a step to the state it returns; where it runs forever,
-stuttering forever; where it fails, abort. Aeneas's specifications give the step's
-rely-guarantee triples, so the sequential code is verified with Aeneas and the threads with
-`rg-algebra`.
+Aeneas translates Rust to Lean functions into `Result`, which return, fail (a panic) or run forever,
+and proves their specifications with its own tactics. Here such a function on a state, `f : σ →
+Result (α × σ)`, runs as one atomic step of a thread (`RGAeneas.ofRust`): where it returns, a step
+to the state it returns; where it runs forever, stuttering forever; where it fails, abort. Aeneas's
+specifications give the step's rely-guarantee triples, so the sequential code is verified with
+Aeneas and the threads with `rg-algebra`.
 
 Run on the part a lens focuses on (`RGAeneas.ofRustAt`), a
 function's Aeneas specification gives its separation-logic specification (`ofRustAt_sl`): from

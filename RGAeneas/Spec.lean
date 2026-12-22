@@ -3,10 +3,10 @@ import Aeneas
 /-!
 # What Aeneas's specifications say about results
 
-Aeneas translates safe sequential Rust to Lean functions into `Result`: interaction trees that
-return a value (`ok`), fail (a panic, `fail`), or run forever (`div`). Its specifications come in
-two strengths: `spec` (total: the code returns, into the postcondition) and `dspec` (partial: the
-code does not fail, and returns into the postcondition if it returns).
+Aeneas translates Rust to Lean functions into `Result`: interaction trees that return a value
+(`ok`), fail (a panic, `fail`), or run forever (`div`). Its specifications come in two strengths:
+`spec` (total: the code returns, into the postcondition) and `dspec` (partial: the code does not
+fail, and returns into the postcondition if it returns).
 
 ## Main results
 

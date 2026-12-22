@@ -13,9 +13,8 @@ Aeneas's translation of both, unchanged (Charon 0.1.279, Aeneas 557eff83).
 
 Clients see only the published bit (`out`). Whatever they can see of a thread ticking the counter
 is something they could see of one flipping the flag (`counter_implements_flag`): data refinement,
-the count hidden, the flag standing for its parity. Aeneas verifies each function, and cannot
-relate two programs on different state types; here the coupling does: the flag's bit is the
-count's parity, and both publish the same `out` (`Coupling`). Each tick refines a flip, step
+the count hidden, the flag standing for its parity. The coupling relates the two state types:
+the flag's bit is the count's parity, and both publish the same `out` (`Coupling`). Each tick refines a flip, step
 against step (`RGAlgebra.CoupledRef.pstep`), from what Aeneas's specifications say each step does;
 so do any number of ticks (`RGAlgebra.CoupledRef.iter`), and so do the blocks clients see
 (`RGAlgebra.Implements.of_coupledRef`). Wrapping keeps the count's parity flipping: the largest

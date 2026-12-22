@@ -14,7 +14,8 @@ precondition (`le_wp_atomicRelAssert` uses the whole step relation).
 
 Code that runs forever (Aeneas's `div`) runs here as stuttering forever: program steps that change
 nothing, forever. Aeneas's interaction trees have no tau; `div` stands for an infinite stream of
-taus, and finite taus are erased. Read as internal steps, taus are stutters, which padded steps
+taus, and finite taus are erased (the comments of `Aeneas/Data/Coinductive/ITree.lean` and its
+README, at the pinned commit). Read as internal steps, taus are stutters, which padded steps
 already absorb when finitely many (`idle ⨾ idle = idle`), so Aeneas's quotient matches; infinitely
 many are a genuine infinite run, which a partial specification allows and a total one excludes.
 

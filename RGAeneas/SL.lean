@@ -4,11 +4,9 @@ import RGAeneas.Step
 /-!
 # Rust code on a part of a shared state, by separation logic
 
-Aeneas's functions see only the data they are given: safe Rust's ownership is compiled away into
-passing values. Once data is shared, several threads on parts of one state, Aeneas has no logic
-for who owns which part, nor for what a function leaves alone. `sep-rg` has: points-to through
-any lens (`l ↦ₐ v`), specifications that are families over frames, and threads composed by
-separating conjunction (`SepRG.rgTriple_par_sep`), which `rg_vcgen` applies.
+`sep-rg` gives separation logic on any state type: points-to through any lens (`l ↦ₐ v`),
+specifications that are families over frames, and threads composed by separating conjunction
+(`SepRG.rgTriple_par_sep`), which `rg_vcgen` applies.
 
 Here Aeneas code runs on the part of the state a lens focuses on (`RGAeneas.ofRustAt`), and its
 Aeneas specification gives the separation-logic specification of the step
