@@ -45,3 +45,18 @@ python3 ../../tools/llbc2lean.py mixed2.llbc mixed2.stmt --stmt \
   --aeneas ../../RGAeneasTest/Heap/Mixed2/Aeneas.lean RGAeneasTest.Heap.Mixed2.Aeneas \
   > ../../RGAeneasTest/Heap/Mixed2Stmt/Heap.lean
 ```
+
+`halves`: the standard library's `split_at_mut` written out, a loop adding one to each element of
+a slice, and a function running it on each half. One step per statement. In Aeneas's output the
+library functions `split_at_mut` calls are `axiom`s, so the translator takes Aeneas's translation
+of `incr_all` only, as a contract on the cells of the slice it is given:
+
+```sh
+cd halves
+charon cargo --preset=aeneas
+aeneas -backend lean halves.llbc -dest out
+cp out/Halves.lean ../../RGAeneasTest/Heap/Halves/Aeneas.lean
+python3 ../../tools/llbc2lean.py halves.llbc halves.stmt --stmt \
+  --aeneas ../../RGAeneasTest/Heap/Halves/Aeneas.lean RGAeneasTest.Heap.Halves.Aeneas \
+  > ../../RGAeneasTest/Heap/Halves/Heap.lean
+```

@@ -7,14 +7,15 @@ local 0. Not a sound semantics of Rust: a model, to be
 checked against binaries by refinement. Unsupported constructs raise.
 
 With `--aeneas Out.lean Lean.Module`, Aeneas's output for the same crate: a function Aeneas
-translated (its body not `sorry`) is also lifted to memory, its translation run on the cells its
+translated (its body not `sorry`, and using no function the output declares as an `axiom`) is
+also lifted to memory, its translation run on the cells its
 references point to (`<f>_lift`), and a function it did not translate, split at its calls, gets a
 mixed specification (`<f>_spec`): its own code between calls, Aeneas's for the calls it can.
 
-With `--stmt`, a finer translation of straight-line code (`StmtEmitter`): each function as a
-program with one step for each statement that reads or writes memory or may panic, its locals
-Lean variables; with `--aeneas`, Aeneas's translations as contracts on the cells passed to them
-(`RGAeneasHeap/Stmt.lean`).
+With `--stmt`, a finer translation (`StmtEmitter`): each function as a program with one step for
+each statement that reads or writes memory or may panic, its locals Lean variables, its loops
+Lean's `repeat` and its branches `if`; slices as a first cell and a length; with `--aeneas`,
+Aeneas's translations as contracts on the cells passed to them (`RGAeneasHeap/Stmt.lean`).
 
 Usage: llbc2lean.py crate.llbc lean.namespace [--stmt] [--aeneas Out.lean Lean.Module] > Out.lean
 """
@@ -65,14 +66,25 @@ def load(path):
 
 
 def aeneas_translated(path):
-    """The functions Aeneas's output defines with a body other than `sorry`, by name."""
+    """The functions Aeneas's output defines with a body other than `sorry`, by name, leaving out
+    those whose definitions use, directly or not, a function the output declares as an `axiom`
+    (a library function given no definition)."""
     text = open(path).read()
     ns = re.search(r'^namespace (\S+)', text, re.M).group(1)
-    out = set()
-    for m in re.finditer(r'^def (\S+)(.*?)(?=^(?:def |/--|end ))', text, re.M | re.S):
+    bodies = {}
+    for m in re.finditer(r'^def (\S+)(.*?)(?=^(?:def |/--|end |@\[))', text, re.M | re.S):
         if not re.search(r':=\s*(do\s*)?sorry\s*$', m.group(2)):
-            out.add(f'{ns}.{m.group(1)}')
-    return out
+            bodies[m.group(1)] = m.group(2)
+    bad = set(re.findall(r'^axiom (\S+)', text, re.M))
+    changed = True
+    while changed:
+        changed = False
+        for name, body in bodies.items():
+            if name not in bad and any(re.search(rf'(?<![\w.]){re.escape(b)}(?![\w.])', body)
+                                       for b in bad):
+                bad.add(name)
+                changed = True
+    return {f'{ns}.{name}' for name in bodies if name not in bad}
 
 
 def resolve(x, table):
@@ -416,10 +428,31 @@ class Emitter:
             + '\n'.join(spec) + '\n')
 
 
+U32_TY = {'Scalar': {'Integer': {'Unsigned': 'U32'}}}
+
+# `--stmt`: library functions, by their path, as a term (`pure`) or a step (`step`), from their
+# arguments and the type of their result.
+LIBRARY = {
+    ('core', 'slice', 'len'): ('pure', '{0}.len'),
+    ('core', 'slice', 'as_mut_ptr'): ('pure', '{0}.ptr'),
+    ('core', 'slice', 'as_ptr'): ('pure', '{0}.ptr'),
+    ('core', 'slice', 'raw', 'from_raw_parts_mut'): ('pure', 'Sl.mk {0} {1}'),
+    ('core', 'slice', 'raw', 'from_raw_parts'): ('pure', 'Sl.mk {0} {1}'),
+    ('core', 'ptr', 'mut_ptr', 'add'): ('pure', 'Ptr.add {0} {1}'),
+    ('core', 'ptr', 'const_ptr', 'add'): ('pure', 'Ptr.add {0} {1}'),
+    # `SliceIndex::index(i, s)`: the index first.
+    ('core', 'slice', 'index', 'index'): ('step', 'check (Sl.index {1} {0})'),
+    ('core', 'slice', 'index', 'index_mut'): ('step', 'check (Sl.index {1} {0})'),
+    ('core', 'num', 'wrapping_add'): ('pure', 'core.num.{ty}.wrapping_add {0} {1}'),
+}
+
+
 class StmtEmitter(Emitter):
     """`--stmt`: each function as a program with one step for each statement that reads or
     writes memory or may panic. Locals are Lean variables, typed: only memory through pointers
-    is shared. A local whose address is taken is not supported."""
+    is shared; a local assigned in a loop and before it is a `let mut`. Loops are `repeat`, with
+    `break` and `continue`; a branch takes the statements after it. A local whose address is
+    taken is not supported, nor a loop left from an inner one."""
 
     def __init__(self, crate, table, types, aeneas=None):
         super().__init__(crate, table, types, aeneas)
@@ -427,43 +460,59 @@ class StmtEmitter(Emitter):
 
     def lean_type(self, ty):
         ty = self.T(ty)
-        if ty == {'Scalar': {'Integer': {'Unsigned': 'U32'}}}:
-            return 'U32'
+        if 'Scalar' in ty:
+            sc = ty['Scalar']
+            if sc == 'Bool':
+                return 'Bool'
+            if isinstance(sc, dict) and sc.get('Integer', {}).get('Unsigned') in ('U32', 'Usize'):
+                return sc['Integer']['Unsigned']
         if 'Ref' in ty or 'RawPtr' in ty:
-            inner = (ty.get('Ref') or ty.get('RawPtr'))[1 if 'Ref' in ty else 0]
-            if self.T(inner) == {'Scalar': {'Integer': {'Unsigned': 'U32'}}}:
+            inner = self.T((ty.get('Ref') or ty.get('RawPtr'))[1 if 'Ref' in ty else 0])
+            if inner == U32_TY:
                 return 'Ptr'
-        if ty.get('Adt', {}).get('builtin') == 'Tuple' and not ty['Adt']['generics']['types']:
-            return 'Unit'
+            if 'Slice' in inner and self.T(inner['Slice'][0]) == U32_TY:
+                return 'Sl'
+        if ty.get('Adt', {}).get('builtin') == 'Tuple':
+            ts = [self.lean_type(t) for t in ty['Adt']['generics']['types']]
+            return '(' + ' × '.join(ts) + ')' if ts else 'Unit'
         raise Unsupported(f'type {json.dumps(ty)[:120]}')
 
     def place(self, place):
-        """A place: `('local', k)` or `('deref', k)`, the cell local `k` points to."""
+        """A place: `('local', k)`, `('deref', k)`, the cell local `k` points to, or
+        `('field', k, i)`, field `i` of the tuple in local `k`."""
         k = self.R(place)['kind']
         if 'Local' in k:
             return 'local', k['Local']
         if 'Projection' in k:
             inner, proj = k['Projection']
             ik = self.R(inner)['kind']
-            if proj == 'Deref' and 'Local' in ik:
+            if 'Local' in ik and proj == 'Deref':
                 return 'deref', ik['Local']
+            if 'Local' in ik and isinstance(proj, dict) and 'Field' in proj:
+                return 'field', ik['Local'], proj['Field'][1]
         raise Unsupported(f'place {json.dumps(k)[:120]}')
 
     def term(self, op):
         """An operand that does not touch memory, as a term."""
         op = self.R(op)
         if 'Copy' in op or 'Move' in op:
-            kind, k = self.place(op.get('Copy') or op.get('Move'))
-            if kind == 'local':
-                return f'l{k}'
+            pl = self.place(op.get('Copy') or op.get('Move'))
+            if pl[0] == 'local':
+                return f'l{pl[1]}'
+            if pl[0] == 'field':
+                n = self.locals[pl[1]].count(' × ') + 1
+                i = pl[2]
+                return f'l{pl[1]}' + '.2' * i + ('.1' if i < n - 1 else '')
             raise Unsupported('a read of memory inside an expression')
         if 'Const' in op:
             c = self.R(op['Const'])
             kind = self.R(c[0]) if isinstance(c, list) else c
             if 'Integer' in kind:
                 sign, (ty, n) = next(iter(kind['Integer'].items()))
-                if sign == 'Unsigned' and ty == 'U32':
-                    return f'{n}#u32'
+                if sign == 'Unsigned' and ty in ('U32', 'Usize'):
+                    return f'{n}#{ty.lower()}'
+            if 'Bool' in kind:
+                return 'true' if kind['Bool'] else 'false'
         raise Unsupported(f'operand {json.dumps(op)[:120]}')
 
     def rhs(self, rv):
@@ -472,69 +521,168 @@ class StmtEmitter(Emitter):
         if 'Use' in rv:
             op = self.R(rv['Use'][0])
             if 'Copy' in op or 'Move' in op:
-                kind, k = self.place(op.get('Copy') or op.get('Move'))
-                if kind == 'deref':
-                    return 'step', f'load32 l{k}'
+                pl = self.place(op.get('Copy') or op.get('Move'))
+                if pl[0] == 'deref':
+                    return 'step', f'load32 l{pl[1]}'
             return 'pure', self.term(op)
         if 'BinaryOp' in rv:
             op, a, b = rv['BinaryOp']
-            sym = {'Add': '+', 'Sub': '-'}.get(next(iter(op))) if isinstance(op, dict) else None
-            if sym and next(iter(op.values())) == 'Panic':
-                return 'step', f'check ({self.term(a)} {sym} {self.term(b)})'
+            x, y = self.term(a), self.term(b)
+            if isinstance(op, dict) and next(iter(op.values())) == 'Panic':
+                sym = {'Add': '+', 'Sub': '-', 'Mul': '*', 'Div': '/'}.get(next(iter(op)))
+                if sym:
+                    return 'step', f'check ({x} {sym} {y})'
+            cmps = {'Lt': '<', 'Le': '≤', 'Gt': '>', 'Ge': '≥'}
+            cmp = cmps.get(op) if isinstance(op, str) else None
+            if cmp:
+                return 'pure', f'decide ({x}.val {cmp} {y}.val)'
+            if op in ('Eq', 'Ne'):
+                return 'pure', f'decide ({x} {"=" if op == "Eq" else "≠"} {y})'
             raise Unsupported(f'binary op {json.dumps(op)}')
         if 'RawPtr' in rv or 'Ref' in rv:
-            kind, k = self.place((rv.get('RawPtr') or rv.get('Ref'))['place'])
-            if kind == 'deref':
-                return 'pure', f'l{k}'
+            pl = self.place((rv.get('RawPtr') or rv.get('Ref'))['place'])
+            if pl[0] == 'deref':
+                return 'pure', f'l{pl[1]}'
             raise Unsupported('the address of a local')
-        if 'Aggregate' in rv and not rv['Aggregate'][1]:
-            return 'pure', '()'
+        if 'Aggregate' in rv:
+            kind, ops = rv['Aggregate']
+            if not ops:
+                return 'pure', '()'
+            if kind.get('Adt', [{}])[0].get('builtin') == 'Tuple':
+                return 'pure', '(' + ', '.join(self.term(o) for o in ops) + ')'
         raise Unsupported(f'rvalue {json.dumps(rv)[:120]}')
 
-    def callee(self, c):
+    def crate_fun(self, c):
+        """The function of the crate a call calls, or `None` for a library function."""
         fid = c['func']['Regular']['kind']['Fun']
         f = self.funs[fid]
         path = path_of(f['item_meta']['name'])
-        if path[0] != self.crate['crate_name'] or not isinstance(f.get('body'), dict):
-            raise Unsupported(f'call to {"::".join(path)}')
-        return f, path
+        if path[0] == self.crate['crate_name'] and isinstance(f.get('body'), dict):
+            return f, path
+        return None
 
-    def stmts(self, stmts, spec):
+    def library(self, c):
+        """A call of a library function: `(how, term)` as for `rhs`."""
+        path = path_of(self.funs[c['func']['Regular']['kind']['Fun']]['item_meta']['name'])
+        if path not in LIBRARY:
+            raise Unsupported(f'call to {"::".join(path)}')
+        how, t = LIBRARY[path]
+        dest = self.place(c['dest'])
+        ty = self.locals[dest[1]] if dest[0] == 'local' else ''
+        return how, t.format(*[self.term(o) for o in c['args']], ty=ty)
+
+    def mutated(self, body):
+        """The locals assigned inside a loop and also before it: Lean's `let mut`."""
+        paths = {}
+
+        def walk(stmts, path):
+            for st in stmts:
+                k = st['kind']
+                if not isinstance(k, dict):
+                    continue
+                key, v = next(iter(k.items()))
+                dest = (v[0] if key == 'Assign' else v['call']['dest'] if key == 'Call'
+                        else None)
+                if dest is not None and 'Local' in self.R(dest)['kind']:
+                    paths.setdefault(self.R(dest)['kind']['Local'], []).append(path)
+                if key == 'Loop':
+                    walk(v['statements'], path + (st['id'],))
+                if key == 'Switch':
+                    for b in v['branches']:
+                        walk(b['statements'], path)
+        walk(body, ())
+        return {k for k, ps in paths.items()
+                if any(len(p) < len(q) and q[:len(p)] == p for p in ps for q in ps)}
+
+    def assign(self, d, how, t, declared):
+        """`l{d}` given a term (`pure`), the result of a step (`step`), or of a call
+        (`bind`)."""
+        rhs = {'pure': f':= {t}', 'step': f'← exec ({t})', 'bind': f'← {t}'}[how]
+        if d in self.mut and d in declared:
+            return f'l{d} {rhs}'
+        declared.add(d)
+        return f'{"let mut" if d in self.mut else "let"} l{d} {rhs}'
+
+    def block(self, stmts, spec, ind, declared, in_loop):
+        """The statements as lines of a `do` block; a branch takes the statements after it."""
         out = []
-        for st in stmts:
+        pad = ' ' * ind
+        for i, st in enumerate(stmts):
             k = st['kind']
             if k == 'Return':
-                out.append('pure l0')
+                out.append(pad + ('return l0' if in_loop else 'pure l0'))
                 return out
             key = next(iter(k))
             v = k[key]
             if key in ('StorageLive', 'StorageDead', 'Borrowck'):
                 continue
             if key == 'Assign':
-                kind, d = self.place(v[0])
+                pl = self.place(v[0])
                 how, t = self.rhs(v[1])
-                if kind == 'local':
-                    out.append(f'let l{d} := {t}' if how == 'pure' else f'let l{d} ← exec ({t})')
-                else:
+                if pl[0] == 'local':
+                    out.append(pad + self.assign(pl[1], how, t, declared))
+                elif pl[0] == 'deref':
                     if how == 'step':
-                        out.append(f'let x ← exec ({t})')
+                        out.append(pad + f'let x ← exec ({t})')
                         t = 'x'
-                    out.append(f'exec (store32 l{d} {t})')
+                    out.append(pad + f'exec (store32 l{pl[1]} {t})')
+                else:
+                    raise Unsupported('an assignment to a field')
+            elif key == 'Assert':
+                a = v['assert']
+                out.append(pad + f'exec (check (assertB {self.term(a["cond"])} '
+                           f'{"true" if a["expected"] else "false"}))')
             elif key == 'Call':
                 c = v['call']
-                f, path = self.callee(c)
-                kind, d = self.place(c['dest'])
+                pl = self.place(c['dest'])
+                if pl[0] != 'local':
+                    raise Unsupported('a call into memory')
+                cf = self.crate_fun(c)
+                if cf is None:
+                    out.append(pad + self.assign(pl[1], *self.library(c), declared))
+                    continue
+                f, path = cf
                 args = [self.term(o) for o in c['args']]
-                name = '.'.join(path)
-                if spec and name in self.aeneas:
-                    ptrs = [a for a, t in zip(args, f['signature']['inputs'])
-                            if self.lean_type(t) == 'Ptr']
-                    out.append(f'let l{d} ← owning [{", ".join(ptrs)}] '
-                               f'({path[-1]}_lift {" ".join(args)})')
+                if spec and '.'.join(path) in self.aeneas:
+                    tys = [self.lean_type(t) for t in f['signature']['inputs']]
+                    ptrs = [a for a, t in zip(args, tys) if t == 'Ptr']
+                    cells = ([f'[{", ".join(ptrs)}]'] if ptrs else []) + [
+                        f'{a}.cells' for a, t in zip(args, tys) if t == 'Sl']
+                    own = f'({" ++ ".join(cells)})' if len(cells) > 1 else cells[0]
+                    call = f'owning {own} ({path[-1]}_lift {" ".join(args)})'
                 else:
-                    out.append(f'let l{d} ← {path[-1]}_prog {" ".join(args)}')
+                    call = f'{path[-1]}_prog {" ".join(args)}'
+                out.append(pad + self.assign(pl[1], 'bind', call, declared))
+            elif key == 'Loop':
+                out.append(pad + 'repeat')
+                out += self.block(v['statements'], spec, ind + 2, set(declared), True)
+            elif key in ('Break', 'Continue'):
+                if v != 0:
+                    raise Unsupported(f'{key} out of an outer loop')
+                out.append(pad + key.lower())
+                return out
+            elif key == 'Switch':
+                data = v['data']
+                scrut = data['scrutinee']
+                c = self.term(scrut['Value'] if 'Value' in scrut else scrut)
+                if len(data['branches']) != 1:
+                    raise Unsupported('a switch other than an `if`')
+                val, b = data['branches'][0]
+                lit = self.R(val)
+                lit = self.R(lit[0]) if isinstance(lit, list) else lit
+                if 'Bool' not in lit:
+                    raise Unsupported('a switch on other than a boolean')
+                rest = stmts[i + 1:]
+                hit = v['branches'][b]['statements'] + rest
+                miss = v['branches'][data['fallback']]['statements'] + rest
+                yes, no = (hit, miss) if lit['Bool'] else (miss, hit)
+                out.append(pad + f'if {c} then')
+                out += self.block(yes, spec, ind + 2, set(declared), in_loop)
+                out.append(pad + 'else')
+                out += self.block(no, spec, ind + 2, set(declared), in_loop)
+                return out
             else:
-                raise Unsupported(f'statement {key} (only straight-line code)')
+                raise Unsupported(f'statement {key}')
         return out
 
     def calls_translated(self, f):
@@ -542,8 +690,8 @@ class StmtEmitter(Emitter):
         for st in body:
             k = st['kind']
             if isinstance(k, dict) and 'Call' in k:
-                _, path = self.callee(k['Call']['call'])
-                if '.'.join(path) in self.aeneas:
+                cf = self.crate_fun(k['Call']['call'])
+                if cf and '.'.join(cf[1]) in self.aeneas:
                     return True
         return False
 
@@ -555,10 +703,13 @@ class StmtEmitter(Emitter):
         params = ' '.join(f'(l{i} : {self.locals[i]})' for i in range(1, locs['arg_count'] + 1))
         ret = self.locals[0]
         body = f['body']['Structured']['body']['statements']
+        self.mut = self.mutated(body)
         for spec in (False, True):
             if spec and ('.'.join(path) in self.aeneas or not self.calls_translated(f)):
                 continue
-            lines = self.stmts(body, spec)
+            params_mut = [i for i in range(1, locs['arg_count'] + 1) if i in self.mut]
+            lines = [f'  let mut l{i} := l{i}' for i in params_mut]
+            lines += self.block(body, spec, 2, set(params_mut), False)
             name = f'{fname}_spec' if spec else f'{fname}_prog'
             text = (f'The mixed specification of `{"::".join(path)}`: its own statements, and '
                     'for each call of a function Aeneas translated, Aeneas\'s translation, run '
@@ -567,7 +718,7 @@ class StmtEmitter(Emitter):
                     'reads or writes memory or may panic.')
             self.defs.append(doc(text) + sig(f'noncomputable def {name} {params}',
                                              f'RGAlgebra.Comp C {ret}') + '\n'
-                             + '\n'.join('  ' + l for l in lines) + '\n')
+                             + '\n'.join(lines) + '\n')
 
     def lift(self, f):
         """Aeneas's translation of `f` run on the cells its references point to."""
@@ -578,6 +729,15 @@ class StmtEmitter(Emitter):
         sig_ = f['signature']
         if self.lean_type(sig_['output']) != 'Unit':
             raise Unsupported(f'result of {name}')
+        if [self.lean_type(t) for t in sig_['inputs']] == ['Sl']:
+            if self.T(sig_['inputs'][0])['Ref'][2] != 'Mut':
+                raise Unsupported(f'parameter of {name}')
+            self.defs.insert(0,
+                doc(f'`{"::".join(path)}`: Aeneas\'s translation, run on the cells of the slice '
+                    'it is given.')
+                + f'noncomputable def {path[-1]}_lift (p0 : Sl) : Mem → Result (Unit × Mem) :=\n'
+                + f'  liftSl {name} p0\n')
+            return
         kinds = [self.param(t) for t in sig_['inputs']]
         lines, xs, ps = [], [], []
         for i, k in enumerate(kinds):

@@ -52,12 +52,18 @@ not done yet, to compiled code below it.
   cells passed to it, not a step: under others leaving them alone it changes only them, ending
   as Aeneas's code does. The steps meet the contract by `rg_vcgen`, ownership as rely and
   guarantee doing the work a claim of atomicity did (`RGAeneasTest/Heap/Mixed2Stmt.lean`).
+  Loops become Lean's `repeat` and branches `if`, and slices a first cell and a length.
+- A case study (`RGAeneasTest/Heap/Halves.lean`): the standard library's `split_at_mut`, written
+  out with raw pointers, and a loop adding one to each element of each half. The heap loop meets
+  Aeneas's translation of it as a contract on any slice's cells, by `rg_vcgen` with a
+  specification of the rest of the loop; and the unsafe split and the two loops do what Aeneas's
+  translation does to the whole slice, each call owning its half.
 
 | Library | What it holds |
 | --- | --- |
 | `RGAeneas` | The step (`ofRust`); a total triple from Aeneas's `spec` (`ofRust_rgTriple`), a partial one from its `dspec` (`ofRust_rgpTriple`); the step on a lens's focus and its separation-logic specification (`ofRustAt`, `ofRustAt_sl`); code that always returns as a padded step (`run_ofRust`) |
 | `RGAeneasHeap` | Experimental. The memory model (`Mem`), with frames saved as values between steps (`Mem.frame`, `Mem.restore`) and calls (`callFn`); a simulation between two translations as coupled refinement of their steps (`ofRust_coupledRef`); programs of steps passing values (`stepRuns_seq_coupledRef`), and programs agreeing step by step (`bind_diag`); a statement as a step (`exec`), and code owning cells as a contract (`owning`) |
-| `RGAeneasTest` | Two threads each running Aeneas's translation of `demo::incr` on its own counter, by relies and guarantees; code that may run forever; threads running `incr` and `mul2_add1` on cells of a shared heap, by separation logic; a Rust structure (`rust/wallet`, translated by Aeneas unchanged) whose methods each change one field, two threads on one value owning a field each; data refinement between two Rust programs (`rust/parity`), a counter publishing its parity implementing a bit that flips; each also over runs, `rg-algebra`'s semantics. In `RGAeneasTest/Heap`, the heap model's examples: unsafe functions on raw pointers (`rust/unsafe1`); safe and unsafe code against Aeneas's translation (`rust/safe1`); safe code calling unsafe code (`rust/mixed`); unsafe code calling safe code, through its mixed specification (`rust/mixed2`), and again one step per statement |
+| `RGAeneasTest` | Two threads each running Aeneas's translation of `demo::incr` on its own counter, by relies and guarantees; code that may run forever; threads running `incr` and `mul2_add1` on cells of a shared heap, by separation logic; a Rust structure (`rust/wallet`, translated by Aeneas unchanged) whose methods each change one field, two threads on one value owning a field each; data refinement between two Rust programs (`rust/parity`), a counter publishing its parity implementing a bit that flips; each also over runs, `rg-algebra`'s semantics. In `RGAeneasTest/Heap`, the heap model's examples: unsafe functions on raw pointers (`rust/unsafe1`); safe and unsafe code against Aeneas's translation (`rust/safe1`); safe code calling unsafe code (`rust/mixed`); unsafe code calling safe code, through its mixed specification (`rust/mixed2`), and again one step per statement; `split_at_mut` (`rust/halves`) |
 
 ## Building
 

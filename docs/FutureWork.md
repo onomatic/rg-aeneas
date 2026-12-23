@@ -75,6 +75,10 @@ Charon's output, related by refinement to Aeneas's translations. Open:
   and guarantee (`RGAeneasTest/Heap/Mixed2Stmt.lean`): that argument, made. What is left is to
   derive the coarser translations from it, a lemma reducing steps on owned cells to one, so that
   coarse steps are proved rather than chosen.
+- **The case study's next step.** `RGAeneasTest/Heap/Halves.lean` runs the two halves one after
+  the other; running them as two threads, each owning its half (`Comp.par`, `sep-rg`'s parallel
+  rule), is the concurrency it is meant to show, written on the Lean side, since the threads are
+  not in the Rust.
 - **Concurrency.** The examples run one thread. Unsafe code shared between threads, and atomic
   operations (calls carrying their memory ordering, of which interleaving fits sequentially
   consistent ones), are not done.
@@ -87,5 +91,10 @@ Charon's output, related by refinement to Aeneas's translations. Open:
   detected. Functions calling each other recursively are not ordered. The lifting of Aeneas's
   translations takes `u32` and references to `u32` returning nothing, and reads Aeneas's output
   by the shape it had here: a reference `&mut` passed in and given back in a tuple, in order.
-  `--stmt` takes straight-line code only, with `u32` cells, and no local whose address is taken
-  (which would need to be a cell); its contracts are those of code on two cells (`lift2`).
+  `--stmt` takes `u32` cells, slices of them, `usize` and `bool`, loops (`repeat`, `break` and
+  `continue` of the innermost loop) and `if`, and a few library functions on slices and raw
+  pointers, modelled without their safety conditions (`from_raw_parts_mut` and `add` check
+  nothing); no local whose address is taken (which would need to be a cell). Aeneas's
+  translations are lifted for functions of `u32`s and `&mut u32`s, and of one `&mut [u32]`
+  (`liftSl`), on the cells of the slice; one using a function Aeneas's output declares as an
+  `axiom` is taken as not translated.

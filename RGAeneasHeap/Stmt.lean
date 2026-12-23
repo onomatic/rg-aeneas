@@ -48,6 +48,26 @@ def check (r : Result β) (m : Mem) : Result (β × Mem) := do
   let b ← r
   ok (b, m)
 
+/-- `assert!(b == expected)`: panic where it fails. -/
+def assertB (b expected : Bool) : Result Unit :=
+  if b = expected then ok () else fail .panic
+
+instance : Inhabited Ptr := ⟨⟨.blk 0, 0⟩⟩
+
+/-- `<*mut T>::add`: an offset in elements. -/
+def Ptr.add (p : Ptr) (i : Usize) : Ptr := { p with off := p.off + i.val }
+
+/-- A slice reference, `&[u32]` or `&mut [u32]`: its first cell and its length. -/
+structure Sl where
+  ptr : Ptr
+  len : Usize
+
+instance : Inhabited Sl := ⟨⟨default, 0#usize⟩⟩
+
+/-- `&s[i]`: the cell of element `i`, panicking out of bounds. -/
+def Sl.index (s : Sl) (i : Usize) : Result Ptr :=
+  if i.val < s.len.val then ok (s.ptr.add i) else fail .panic
+
 /-- Others leave the cells `ps` alone. -/
 def keeps (ps : List Ptr) : Set (Mem × Mem) := {x | ∀ p ∈ ps, x.2 p = x.1 p}
 
@@ -58,6 +78,8 @@ instance (ps : List Ptr) : SetRel.IsRefl (keeps ps) := ⟨fun _ _ _ => rfl⟩
 
 instance (ps : List Ptr) : SetRel.IsTrans (keeps ps) :=
   ⟨fun _ _ _ h₁ h₂ p hp => (h₂ p hp).trans (h₁ p hp)⟩
+
+instance (ps : List Ptr) : SetRel.IsRefl (changesOnly ps) := ⟨fun _ _ _ => rfl⟩
 
 /-- **Code owning the cells `ps`, as a contract**: from where `f` returns, under others leaving
 `ps` alone, it changes only `ps`, ending with them as `f` leaves them. -/
@@ -146,9 +168,11 @@ macro_rules
 macro_rules
   | `(tactic| rg_side) => `(tactic| exact fun _ => RGAeneas.Heap.check_guar _ _ _)
 
-/-- Writing a cell keeps to a guarantee that it may change. -/
+/-- Writing a cell keeps to a guarantee that it may change, where that is shown by `simp`;
+otherwise `rg_vcgen` asks it only from where the write is made. -/
 macro_rules
-  | `(tactic| rg_side) => `(tactic| exact fun _ => RGAeneas.Heap.store32_guar (by simp) _ _)
+  | `(tactic| rg_side) =>
+    `(tactic| (refine fun _ => RGAeneas.Heap.store32_guar ?_ _ _; simp; done))
 
 /-! ### Aeneas's code on two cells -/
 
@@ -198,5 +222,199 @@ theorem exists_lift2_ok {P : Mem → Prop} :
     exact ⟨x, z, r, hx, hz, hr, hP⟩
   · rintro ⟨x, z, r, hx, hz, hr, hP⟩
     exact ⟨_, lift2_ok.mpr ⟨x, z, r, hx, hz, hr, rfl⟩, hP⟩
+
+/-! ### Slices of cells -/
+
+/-- The cell `i` elements on from `p`. -/
+def Ptr.at (p : Ptr) (i : ℕ) : Ptr := { p with off := p.off + i }
+
+@[simp] theorem Ptr.add_eq_at (p : Ptr) (i : Usize) : p.add i = p.at i.val := rfl
+
+@[simp] theorem Ptr.at_zero (p : Ptr) : p.at 0 = p := rfl
+
+theorem Ptr.at_inj {p : Ptr} {i j : ℕ} : p.at i = p.at j ↔ i = j := by
+  simp [Ptr.at, Ptr.mk.injEq]
+
+theorem Ptr.at_at (p : Ptr) (i j : ℕ) : (p.at i).at j = p.at (i + j) := by
+  simp [Ptr.at, Nat.add_assoc]
+
+theorem Sl.index_ok {s : Sl} {i : Usize} {p : Ptr} :
+    s.index i = ok p ↔ i.val < s.len.val ∧ p = s.ptr.at i.val := by
+  unfold Sl.index
+  split_ifs with h <;> simp [h, eq_comm]
+
+theorem Sl.index_ok' {s : Sl} {i : Usize} : (∃ p, s.index i = ok p) ↔ i.val < s.len.val := by
+  unfold Sl.index
+  split_ifs with h <;> simp [h]
+
+/-- The cells of a slice. -/
+def Sl.cells (s : Sl) : List Ptr := (List.range s.len.val).map s.ptr.at
+
+@[simp] theorem Sl.mem_cells {s : Sl} {q : Ptr} :
+    q ∈ s.cells ↔ ∃ i < s.len.val, s.ptr.at i = q := by
+  simp [Sl.cells]
+
+/-- The `u32`s in the `n` cells from `p`. -/
+def loadN (p : Ptr) : ℕ → Mem → Result (List U32)
+  | 0, _ => ok []
+  | n + 1, m => do
+    let (x, _) ← load32 p m
+    let xs ← loadN (p.at 1) n m
+    ok (x :: xs)
+
+/-- Memory with `ys` written into the cells from `p`. -/
+def Mem.writeN (m : Mem) (p : Ptr) (ys : List U32) : Mem := fun q =>
+  if h : q.base = p.base ∧ p.off ≤ q.off ∧ q.off - p.off < ys.length then
+    some (.u32 ys[q.off - p.off]) else m q
+
+open Classical in
+/-- `ys` written into the cells from `p`, each live. -/
+noncomputable def storeN (p : Ptr) (ys : List U32) (m : Mem) : Result Mem :=
+  if ∀ i < ys.length, ∃ v, m (p.at i) = some v then ok (m.writeN p ys) else fail .undef
+
+/-- **Code on a slice of `u32`s, Aeneas's translation `f` of it run on their values**, written
+back; a slice keeps its length. -/
+noncomputable def liftSl (f : Slice U32 → Result (Slice U32)) (s : Sl) (m : Mem) :
+    Result (Unit × Mem) := do
+  let xs ← loadN s.ptr s.len.val m
+  if h : xs.length ≤ Usize.max then
+    let ys ← f (Slice.from xs h)
+    if ys.val.length = xs.length then
+      let m ← storeN s.ptr ys.val m
+      ok ((), m)
+    else fail .undef
+  else fail .undef
+
+/-- The cells from `p` hold `xs`. -/
+def Mem.HoldsN (m : Mem) (p : Ptr) (xs : List U32) : Prop :=
+  ∀ i (h : i < xs.length), m (p.at i) = some (.u32 xs[i])
+
+theorem loadN_ok {p : Ptr} {n : ℕ} {m : Mem} {xs : List U32} :
+    loadN p n m = ok xs ↔ xs.length = n ∧ m.HoldsN p xs := by
+  induction n generalizing p xs with
+  | zero =>
+    cases xs <;> simp [loadN, Mem.HoldsN]
+  | succ n ih =>
+    simp only [loadN, bind_eq_ok_iff, Prod.exists, load32_ok, uncurry_mk]
+    constructor
+    · rintro ⟨x, _, ⟨rfl, hx⟩, ys, hys, h⟩
+      obtain ⟨hl, hh⟩ := ih.mp hys
+      simp only [ok.injEq] at h
+      subst h
+      refine ⟨by simp [hl], ?_⟩
+      rintro (_ | i) hi
+      · simpa using hx
+      · simpa [Ptr.at_at, Nat.add_comm] using hh i (by simpa using hi)
+    · rintro ⟨hl, hh⟩
+      cases xs with
+      | nil => simp at hl
+      | cons x ys =>
+        have h0 := hh 0 (by simp)
+        rw [List.getElem_cons_zero] at h0
+        refine ⟨x, m, ⟨rfl, by simpa using h0⟩, ys,
+          ih.mpr ⟨by simpa using hl, fun i hi => ?_⟩, rfl⟩
+        have := hh (i + 1) (by simpa using hi)
+        rw [List.getElem_cons_succ] at this
+        simpa [Ptr.at_at, Nat.add_comm] using this
+
+theorem storeN_ok {p : Ptr} {ys : List U32} {m m' : Mem} :
+    storeN p ys m = ok m' ↔
+      (∀ i < ys.length, ∃ v, m (p.at i) = some v) ∧ m' = m.writeN p ys := by
+  unfold storeN
+  split_ifs with h
+  · exact ⟨fun e => ⟨h, (Result.ok_injective e).symm⟩, fun ⟨_, e⟩ => e ▸ rfl⟩
+  · exact ⟨fun e => by simp at e, fun ⟨h', _⟩ => absurd h' h⟩
+
+theorem writeN_at (m : Mem) (p : Ptr) (ys : List U32) (i : ℕ) :
+    m.writeN p ys (p.at i) = if h : i < ys.length then some (.u32 ys[i]) else m (p.at i) := by
+  simp [Mem.writeN, Ptr.at]
+
+theorem writeN_of_ne {m : Mem} {p q : Ptr} {ys : List U32} (h : ∀ i < ys.length, p.at i ≠ q) :
+    m.writeN p ys q = m q := by
+  unfold Mem.writeN
+  split_ifs with hc
+  · obtain ⟨hb, hle, hlt⟩ := hc
+    exact absurd (by cases p; cases q; simp_all [Ptr.at]) (h _ hlt)
+  · rfl
+
+/-- Where `liftSl f` returns: the slice's cells hold `u32`s, on which `f` returns a slice of the
+same length, written back. -/
+theorem liftSl_ok {f : Slice U32 → Result (Slice U32)} {s : Sl} {m m' : Mem} {u : Unit} :
+    liftSl f s m = ok (u, m') ↔ ∃ a b : Slice U32, a.val.length = s.len.val ∧
+      m.HoldsN s.ptr a.val ∧ f a = ok b ∧ b.val.length = a.val.length ∧
+      m' = m.writeN s.ptr b.val := by
+  unfold liftSl
+  simp only [bind_eq_ok_iff, loadN_ok]
+  constructor
+  · rintro ⟨xs, ⟨hl, hh⟩, h⟩
+    split_ifs at h with h₁
+    · obtain ⟨b, hb, h⟩ := bind_eq_ok_iff.mp h
+      split_ifs at h with h₂
+      · obtain ⟨m'', hs, h⟩ := bind_eq_ok_iff.mp h
+        simp only [ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨-, rfl⟩ := h
+        exact ⟨Slice.from xs h₁, b, by simpa using hl, by simpa using hh, hb,
+          by simpa using h₂, (storeN_ok.mp hs).2⟩
+      · simp at h
+    · simp at h
+  · rintro ⟨a, b, hl, hh, hb, hbl, rfl⟩
+    refine ⟨a.val, ⟨hl, hh⟩, ?_⟩
+    simp only [a.property, ↓reduceDIte, Slice.val_from, hb, bind_ok, hbl, ↓reduceIte]
+    have : storeN s.ptr b.val m = ok (m.writeN s.ptr b.val) :=
+      storeN_ok.mpr ⟨fun i hi => ⟨_, hh i (hbl ▸ hi)⟩, rfl⟩
+    rw [this, bind_ok]
+
+theorem liftSl_ok' {f : Slice U32 → Result (Slice U32)} {s : Sl} {m : Mem} :
+    (∃ y, liftSl f s m = ok y) ↔ ∃ a b : Slice U32, a.val.length = s.len.val ∧
+      m.HoldsN s.ptr a.val ∧ f a = ok b ∧ b.val.length = a.val.length := by
+  constructor
+  · rintro ⟨⟨⟨⟩, m'⟩, h⟩
+    obtain ⟨a, b, h₁, h₂, h₃, h₄, -⟩ := liftSl_ok.mp h
+    exact ⟨a, b, h₁, h₂, h₃, h₄⟩
+  · rintro ⟨a, b, h₁, h₂, h₃, h₄⟩
+    exact ⟨((), _), liftSl_ok.mpr ⟨a, b, h₁, h₂, h₃, h₄, rfl⟩⟩
+
+theorem exists_liftSl_ok {f : Slice U32 → Result (Slice U32)} {s : Sl} {m : Mem} {u : Unit}
+    {P : Mem → Prop} :
+    (∃ m', liftSl f s m = ok (u, m') ∧ P m') ↔ ∃ a b : Slice U32, a.val.length = s.len.val ∧
+      m.HoldsN s.ptr a.val ∧ f a = ok b ∧ b.val.length = a.val.length ∧
+      P (m.writeN s.ptr b.val) := by
+  constructor
+  · rintro ⟨m', h, hP⟩
+    obtain ⟨a, b, h₁, h₂, h₃, h₄, rfl⟩ := liftSl_ok.mp h
+    exact ⟨a, b, h₁, h₂, h₃, h₄, hP⟩
+  · rintro ⟨a, b, h₁, h₂, h₃, h₄, hP⟩
+    exact ⟨_, liftSl_ok.mpr ⟨a, b, h₁, h₂, h₃, h₄, rfl⟩, hP⟩
+
+/-- Others leave a slice's cells alone. -/
+theorem mem_keeps_cells {s : Sl} {x : Mem × Mem} :
+    x ∈ keeps s.cells ↔ ∀ i < s.len.val, x.2 (s.ptr.at i) = x.1 (s.ptr.at i) := by
+  simp only [keeps, Sl.mem_cells]
+  constructor
+  · exact fun h i hi => h _ ⟨i, hi, rfl⟩
+  · rintro h _ ⟨i, hi, rfl⟩
+    exact h i hi
+
+/-- Others leaving more cells alone leave these alone. -/
+theorem keeps_anti {ps qs : List Ptr} (h : ∀ p ∈ ps, p ∈ qs) : keeps qs ⊆ keeps ps :=
+  fun _ hx p hp => hx p (h p hp)
+
+/-- Changing only these cells changes only more. -/
+theorem changesOnly_mono {ps qs : List Ptr} (h : ∀ p ∈ ps, p ∈ qs) :
+    changesOnly ps ⊆ changesOnly qs :=
+  fun _ hx p hp => hx p fun h' => hp (h p h')
+
+/-- **What others leave alone and a callee does not touch is kept**: through steps of others
+keeping `qs` and of a callee changing only `ps`, a cell of `qs` outside `ps` is kept. -/
+theorem relRTC_keeps_changesOnly {ps qs : List Ptr} {a b : Mem}
+    (hx : (a, b) ∈ relRTC (keeps qs ∪ changesOnly ps)) {p : Ptr} (hq : p ∈ qs) (hp : p ∉ ps) :
+    b p = a p := by
+  change Relation.ReflTransGen _ a b at hx
+  induction hx with
+  | refl => rfl
+  | tail _ hstep ih =>
+    rcases hstep with h | h
+    · exact (h p hq).trans ih
+    · exact (h p hp).trans ih
 
 end RGAeneas.Heap
