@@ -32,6 +32,9 @@ Aeneas's `incr_all` as a contract owning the cells of the half it is given
   (`incr_halves_meets`), the halves owned in turn.
 * Chained (`incr_halves_refines`): the unsafe split and the two loops, one step per statement,
   do what Aeneas's `incr_all` does to the whole slice, under others leaving it alone.
+
+`RGAeneasTest/Heap/HalvesSL.lean` proves the same by separation logic, where what a call does not
+own is its frame, without the bookkeeping of which cells each step keeps.
 -/
 
 open Aeneas Aeneas.Std Result
@@ -210,24 +213,6 @@ theorem incr_all_refines (s : Sl) : (halves.stmt.incr_all_prog s : Comp C Unit) 
     simp only at this
     simp [this, hbv]
 
-
-theorem keeps_anti {ps qs : List Ptr} (h : ∀ p ∈ ps, p ∈ qs) : keeps qs ⊆ keeps ps :=
-  fun _ hx p hp => hx p (h p hp)
-
-theorem changesOnly_mono {ps qs : List Ptr} (h : ∀ p ∈ ps, p ∈ qs) :
-    changesOnly ps ⊆ changesOnly qs :=
-  fun _ hx p hp => hx p fun h' => hp (h p h')
-
-theorem relRTC_keeps_changesOnly {ps qs : List Ptr} {a b : Mem}
-    (hx : (a, b) ∈ relRTC (keeps qs ∪ changesOnly ps)) {p : Ptr} (hq : p ∈ qs) (hp : p ∉ ps) :
-    b p = a p := by
-  change Relation.ReflTransGen _ a b at hx
-  induction hx with
-  | refl => rfl
-  | tail _ hstep ih =>
-    rcases hstep with h | h
-    · exact (h p hq).trans ih
-    · exact (h p hp).trans ih
 
 /-! ### `incr_halves` -/
 

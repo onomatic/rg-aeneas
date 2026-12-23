@@ -54,8 +54,12 @@ def assertB (b expected : Bool) : Result Unit :=
 
 instance : Inhabited Ptr := ⟨⟨.blk 0, 0⟩⟩
 
-/-- `<*mut T>::add`: an offset in elements. -/
-def Ptr.add (p : Ptr) (i : Usize) : Ptr := { p with off := p.off + i.val }
+/-- The cell `i` elements on from `p`. -/
+def Ptr.at (p : Ptr) (i : ℕ) : Ptr := { p with off := p.off + i }
+
+/-- `<*mut T>::add`: an offset in elements. Reducibly `Ptr.at`, so that separation logic matches
+cells reached either way. -/
+abbrev Ptr.add (p : Ptr) (i : Usize) : Ptr := p.at i.val
 
 /-- A slice reference, `&[u32]` or `&mut [u32]`: its first cell and its length. -/
 structure Sl where
@@ -225,8 +229,6 @@ theorem exists_lift2_ok {P : Mem → Prop} :
 
 /-! ### Slices of cells -/
 
-/-- The cell `i` elements on from `p`. -/
-def Ptr.at (p : Ptr) (i : ℕ) : Ptr := { p with off := p.off + i }
 
 @[simp] theorem Ptr.add_eq_at (p : Ptr) (i : Usize) : p.add i = p.at i.val := rfl
 

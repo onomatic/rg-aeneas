@@ -10,4 +10,5 @@ import RGAeneasTest.Heap.MixedSplit
 import RGAeneasTest.Heap.Mixed2
 import RGAeneasTest.Heap.Mixed2Stmt
 import RGAeneasTest.Heap.Halves
+import RGAeneasTest.Heap.HalvesSL
 import RGAeneasTest.Axioms
