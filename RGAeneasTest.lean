@@ -3,4 +3,10 @@ import RGAeneasTest.Diverge
 import RGAeneasTest.SLCells
 import RGAeneasTest.Wallet
 import RGAeneasTest.Parity
+import RGAeneasTest.Heap.Unsafe1
+import RGAeneasTest.Heap.Safe1
+import RGAeneasTest.Heap.Mixed
+import RGAeneasTest.Heap.MixedSplit
+import RGAeneasTest.Heap.Mixed2
+import RGAeneasTest.Heap.Mixed2Stmt
 import RGAeneasTest.Axioms

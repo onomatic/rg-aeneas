@@ -59,3 +59,33 @@ justify `ofRust` for code that is not run atomically.
 `RGAeneasTest/SLCells.lean` gives each thread a cell of a shared heap, owned for the whole run.
 Ownership that moves, a lock handing a cell from one thread to another, needs the lock as an
 event (above) and `sep-rg`'s sharing (`SepRG.Sharing`).
+
+## The heap model
+
+`RGAeneasHeap` and `tools/llbc2lean.py` are experimental: a heap model of Rust translated from
+Charon's output, related by refinement to Aeneas's translations. Open:
+
+- **Compiled code.** The model is meant to be checked against binaries by refinement, so that
+  neither the translator nor a compiler is trusted. No model of machine code is related to it
+  yet; that refinement is also where the granularity of steps is checked.
+- **Atomicity.** By default a function, or the code between its calls, runs as one atomic step.
+  That is right where no other thread can touch the cells it uses, which is an ownership
+  argument not made there. With `--stmt`, each statement touching memory is a step, and a call
+  Aeneas translated meets Aeneas's translation as a contract owning the cells passed, by rely
+  and guarantee (`RGAeneasTest/Heap/Mixed2Stmt.lean`): that argument, made. What is left is to
+  derive the coarser translations from it, a lemma reducing steps on owned cells to one, so that
+  coarse steps are proved rather than chosen.
+- **Concurrency.** The examples run one thread. Unsafe code shared between threads, and atomic
+  operations (calls carrying their memory ordering, of which interleaving fits sequentially
+  consistent ones), are not done.
+- **Automation.** The lemmas linking a function's heap translation to Aeneas's, and those of the
+  code between calls, are `simp` proofs of one shape, which the translator or a tactic could
+  make.
+- **Coverage.** `u32`, `usize`, `bool` and pointers only; no structures, enumerations, slices or
+  generics. Only calls at the top of a function's body split it. A pointer to a caller's local,
+  passed to a call, points into a frame that is out of memory while the callee runs, and is not
+  detected. Functions calling each other recursively are not ordered. The lifting of Aeneas's
+  translations takes `u32` and references to `u32` returning nothing, and reads Aeneas's output
+  by the shape it had here: a reference `&mut` passed in and given back in a tuple, in order.
+  `--stmt` takes straight-line code only, with `u32` cells, and no local whose address is taken
+  (which would need to be a cell); its contracts are those of code on two cells (`lift2`).

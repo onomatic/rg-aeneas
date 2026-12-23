@@ -1,7 +1,7 @@
 name = "rg_aeneas"
 version = "0.1.0"
 keywords = ["math"]
-defaultTargets = ["RGAeneas", "RGAeneasTest"]
+defaultTargets = ["RGAeneas", "RGAeneasHeap", "RGAeneasTest"]
 
 [leanOptions]
 pp.unicode.fun = true # pretty-prints `fun a ↦ b`
@@ -30,6 +30,11 @@ subDir = "backends/lean"
 
 [[lean_lib]]
 name = "RGAeneas"
+
+# Experimental: a quick heap model of Rust, translated from Charon's output by
+# `tools/llbc2lean.py`, and its refinement against Aeneas's translations.
+[[lean_lib]]
+name = "RGAeneasHeap"
 
 [[lean_lib]]
 name = "RGAeneasTest"

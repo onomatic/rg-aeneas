@@ -27,10 +27,37 @@ other (`rg-algebra`'s `CoupledRef`), and so what clients observe of the one is s
 could observe of the other (`Implements`). Code that always returns runs as a padded step
 (`run_ofRust`), which these rules compare.
 
+### Experimental: a heap model from Charon's output
+
+`RGAeneasHeap` and `tools/llbc2lean.py` are a quick and dirty translation of Rust, unsafe code
+included, from Charon's output into functions on a memory of typed cells (`RGAeneas.Heap.Mem`):
+raw pointers, loops, calls each in a frame of its own. It is not a semantics of Rust, and is not
+meant to be trusted: it is a model to relate by refinement to Aeneas's translations above it and,
+not done yet, to compiled code below it.
+
+- The heap model of safe code refines Aeneas's translation of it, and unsafe code refines
+  Aeneas's translation of safe code doing the same (`RGAeneasTest/Heap/Safe1.lean`).
+- A function can run as one step, or split at its calls, a step for each call and for the code
+  between, its frame passed from step to step as a value, out of other threads' reach
+  (`RGAeneasTest/Heap/MixedSplit.lean`).
+- Given Aeneas's output for the same crate, the translator also makes a *mixed specification*
+  of each function Aeneas left as `sorry`: its own code between calls, and Aeneas's translation,
+  run on the cells its references point to, for each call Aeneas translated. Nobody writes it.
+  The program refines its mixed specification, which refines Aeneas-level steps, and the two
+  chain (`rg-algebra`'s `CoupledRef.trans`; `RGAeneasTest/Heap/Mixed2.lean`). The cells a call
+  is given being distinct is a hypothesis there: what `&mut` carries.
+- Finer, with `--stmt`: one step for each statement that reads or writes memory or may panic,
+  locals as Lean variables, so the translator chooses no boundaries. A call Aeneas translated is
+  then many steps, and in the mixed specification Aeneas's translation is a contract on the
+  cells passed to it, not a step: under others leaving them alone it changes only them, ending
+  as Aeneas's code does. The steps meet the contract by `rg_vcgen`, ownership as rely and
+  guarantee doing the work a claim of atomicity did (`RGAeneasTest/Heap/Mixed2Stmt.lean`).
+
 | Library | What it holds |
 | --- | --- |
 | `RGAeneas` | The step (`ofRust`); a total triple from Aeneas's `spec` (`ofRust_rgTriple`), a partial one from its `dspec` (`ofRust_rgpTriple`); the step on a lens's focus and its separation-logic specification (`ofRustAt`, `ofRustAt_sl`); code that always returns as a padded step (`run_ofRust`) |
-| `RGAeneasTest` | Two threads each running Aeneas's translation of `demo::incr` on its own counter, by relies and guarantees; code that may run forever; threads running `incr` and `mul2_add1` on cells of a shared heap, by separation logic; a Rust structure (`rust/wallet`, translated by Aeneas unchanged) whose methods each change one field, two threads on one value owning a field each; data refinement between two Rust programs (`rust/parity`), a counter publishing its parity implementing a bit that flips; each also over runs, `rg-algebra`'s semantics |
+| `RGAeneasHeap` | Experimental. The memory model (`Mem`), with frames saved as values between steps (`Mem.frame`, `Mem.restore`) and calls (`callFn`); a simulation between two translations as coupled refinement of their steps (`ofRust_coupledRef`); programs of steps passing values (`stepRuns_seq_coupledRef`), and programs agreeing step by step (`bind_diag`); a statement as a step (`exec`), and code owning cells as a contract (`owning`) |
+| `RGAeneasTest` | Two threads each running Aeneas's translation of `demo::incr` on its own counter, by relies and guarantees; code that may run forever; threads running `incr` and `mul2_add1` on cells of a shared heap, by separation logic; a Rust structure (`rust/wallet`, translated by Aeneas unchanged) whose methods each change one field, two threads on one value owning a field each; data refinement between two Rust programs (`rust/parity`), a counter publishing its parity implementing a bit that flips; each also over runs, `rg-algebra`'s semantics. In `RGAeneasTest/Heap`, the heap model's examples: unsafe functions on raw pointers (`rust/unsafe1`); safe and unsafe code against Aeneas's translation (`rust/safe1`); safe code calling unsafe code (`rust/mixed`); unsafe code calling safe code, through its mixed specification (`rust/mixed2`), and again one step per statement |
 
 ## Building
 
@@ -42,10 +69,12 @@ lake exe cache get
 lake build
 ```
 
-The Rust sources of the examples Aeneas translated are in `rust/`, with how each was translated.
+The Rust sources of the examples are in `rust/`, with how each was translated.
 
-Everything builds with no `sorry`s; `RGAeneasTest/Axioms.lean` checks, as it builds, that every
-declaration uses no axioms beyond Lean's own.
+Everything builds with no `sorry`s of ours; the one `sorry` is in Aeneas's output for
+`rust/mixed2`, unchanged, the body of the function it left untranslated, which nothing uses.
+`RGAeneasTest/Axioms.lean` checks, as it builds, that every declaration of `RGAeneas`,
+`RGAeneasHeap` and the tests uses no axioms beyond Lean's own.
 
 ## What is not done
 
@@ -55,6 +84,8 @@ Design notes are in `docs/FutureWork.md`.
   asking it only from the precondition, as `rg-algebra`'s `Comp.FTripleS.update_lift` does, is
   not written.
 - Ownership is fixed for the whole run; a lock handing a cell between threads is not done.
+- The heap model's open questions (compiled code, atomicity, coverage) are in
+  `docs/FutureWork.md`.
 - The code runs as one atomic step. Code that interleaves with other threads (a reduction from
   thread-local steps), and concurrency primitives (locks, atomics) as Aeneas's opaque functions
   or effects of its interaction trees, are not done.
