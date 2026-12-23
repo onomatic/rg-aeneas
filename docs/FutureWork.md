@@ -75,12 +75,13 @@ Charon's output, related by refinement to Aeneas's translations. Open:
   and guarantee (`RGAeneasTest/Heap/Mixed2Stmt.lean`): that argument, made. What is left is to
   derive the coarser translations from it, a lemma reducing steps on owned cells to one, so that
   coarse steps are proved rather than chosen.
-- **The case study's next step.** `RGAeneasTest/Heap/Halves.lean` and `HalvesSL.lean` run the
-  two halves one after the other; running them as two threads, each owning its half
-  (`Comp.par`, `sep-rg`'s parallel rule), is the concurrency it is meant to show, written on the
-  Lean side, since the threads are not in the Rust. The separation-logic specifications of
-  `RGAeneasHeap/SL.lean` are without interference (`⊢ₛ`); threads need them under the rely of
-  owning a segment, `⊢ₛ[owning …]`, for which a segment would be a lens.
+- **The case study's threads.** `RGAeneasTest/Heap/HalvesPar.lean` runs the two halves as two
+  threads written in Lean: Rust's own threads (`std::thread::scope`, say) are not translated.
+  The heap loop's specification under ownership of its segment comes through its relational
+  linking proof, as `rg_vcgen`'s separation-logic engine does not check a store's guarantee
+  from where its index is in bounds; and the two threads are named (`incrBoth`), so that the
+  engine takes their composition by its proved specification rather than each thread by the
+  sequential one also registered.
 - **Segments in the entailment.** `rg_vcgen`'s entailment splits structures held through lenses,
   not segments of cells along a list; so a loop's invariant holds the next cell apart
   (`HalvesSL.incr_all_sl`), and joining a cell to a segment, or two segments, is left to the

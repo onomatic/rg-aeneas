@@ -16,8 +16,11 @@ the separating conjunction of their points-to (`seg`), split and joined along th
 (`seg_append`). Aeneas's code on a slice, as a contract owning its cells, has the specification
 its own does on their values, framed (`owning_liftSl_sl`).
 
-These specifications are without interference (`⊢ₛ`): the steps' relies keep their own cells,
-and the frames are what they leave alone.
+The statements' specifications rely on the environment keeping their own cells. A segment is
+also a slice of memory, one lens (`seg_eq_slice`), so a thread can own it: Aeneas's code on a
+slice has its specification under others leaving the segment alone too (`owning_liftSl_own`),
+and threads on separate segments compose by `sep-rg`'s parallel rule (`footprint_seg`,
+`idem_seg`).
 -/
 
 open Aeneas Aeneas.Std Result
@@ -262,5 +265,148 @@ theorem owning_liftSl_sl {f : Slice U32 → Result (Slice U32)} (h : Sl) (xs ys 
   · exact (relRTC_changesOnly hrt fun hc => by
       obtain ⟨i, hi, e⟩ := Sl.mem_cells.mp hc
       exact hq i (by omega) e).trans rfl
+
+/-! ### Owning a segment, under interference -/
+
+/-- The cells of a segment of `n` from `p`. -/
+def cellsF (p : Ptr) (n : ℕ) : Finset Ptr := (Finset.range n).image p.at
+
+/-- The segment of `n` cells from `p`, as one lens: a slice of memory. -/
+noncomputable abbrev slL (p : Ptr) (n : ℕ) :
+    LawfulLens Mem (↥(cellsF p n : Set Ptr) → Option Val) :=
+  lensComp mem (sliceLens (cellsF p n : Set Ptr))
+
+/-- What the cells from `p` hold, holding `xs`. -/
+def segVal (p : Ptr) (xs : List U32) (q : Ptr) : Option Val := some (.u32 xs[q.off - p.off]!)
+
+/-- A segment is the separating conjunction of its cells. -/
+theorem seg_eq_prod (p : Ptr) (xs : List U32) :
+    seg p xs = ∏ i ∈ Finset.range xs.length, (cell (p.at i) ↦ₐ some (.u32 xs[i]!)) := by
+  induction xs generalizing p with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [seg_cons, ih, List.length_cons, Finset.prod_range_succ', mul_comm]
+    congr 1
+    refine Finset.prod_congr rfl fun i _ => ?_
+    simp [Ptr.at_at, Nat.add_comm]
+
+/-- **A segment is a slice of memory**: one lens, which a thread can own. -/
+theorem seg_eq_slice (p : Ptr) (xs : List U32) :
+    seg p xs = (slL p xs.length ↦ₐ fun j => segVal p xs j) := by
+  rw [seg_eq_prod, ← sep_cells_eq_slice mem (cellsF p xs.length) (segVal p xs), cellsF,
+    Finset.prod_image fun i _ j _ e => Ptr.at_inj.mp e]
+  refine Finset.prod_congr rfl fun i _ => ?_
+  simp [segVal, Ptr.at]
+
+/-- Through steps of others keeping a frame and the segment, and of changes to the segment, the
+segment beside the frame holds some values. -/
+theorem relRTC_slL {p : Ptr} {n : ℕ} {R : Assertion (closedResource Mem)} {s y : Mem}
+    {w₀ : ↥(cellsF p n : Set Ptr) → Option Val}
+    (hs : s ∈ embed ((slL p n ↦ₐ w₀) * R))
+    {g : Set (Mem × Mem)} (hg : g ⊆ lensMoves (slL p n) AnyChange)
+    (hx : (s, y) ∈ relRTC (frameRely (lensFixed (slL p n)) R ∪ g)) :
+    ∃ w, y ∈ embed ((slL p n ↦ₐ w) * R) := by
+  change Relation.ReflTransGen _ s y at hx
+  induction hx with
+  | refl => exact ⟨w₀, hs⟩
+  | tail _ hstep ih =>
+    obtain ⟨w, hw⟩ := ih
+    rcases hstep with h | h
+    · exact ⟨w, stable_of_frame stableFrame_frameRely rfl
+        (local_pt fun x hx => frameRely_subset hx) _ h hw⟩
+    · obtain ⟨b, -, hc⟩ := hg h
+      simp only at hc
+      subst hc
+      exact ⟨b, lensWrite_subset_slRel (slL p n) (fun _ => b) w
+        (show (_, (slL p n).set _ b) ∈ lensWrite (slL p n) _ from rfl) R hw⟩
+
+/-- The cells of a segment. -/
+theorem mem_cellsF {p : Ptr} {n : ℕ} {q : Ptr} :
+    q ∈ (cellsF p n : Set Ptr) ↔ ∃ i < n, p.at i = q := by
+  simp [cellsF]
+
+/-- A slice's cells, as a list and as a segment's. -/
+theorem mem_cells_iff (h : Sl) (q : Ptr) :
+    q ∈ h.cells ↔ q ∈ (cellsF h.ptr h.len.val : Set Ptr) := by
+  rw [Sl.mem_cells, mem_cellsF]
+
+@[simp] theorem slL_get (p : Ptr) (n : ℕ) (m : Mem) (j : ↥(cellsF p n : Set Ptr)) :
+    (slL p n).get m j = m j := rfl
+
+/-- Setting a segment's cells. -/
+theorem slL_set_apply (p : Ptr) (n : ℕ) (m : Mem) (v : ↥(cellsF p n : Set Ptr) → Option Val)
+    (q : Ptr) : (slL p n).set m v q = @dite _ (q ∈ (cellsF p n : Set Ptr))
+      (Classical.propDecidable _) (fun hq => v ⟨q, hq⟩) fun _ => m q :=
+  rfl
+
+/-- Others fixing the segment leave its cells alone. -/
+theorem lensFixed_subset_keeps (h : Sl) : lensFixed (slL h.ptr h.len.val) ⊆ keeps h.cells :=
+  fun _ hx q hq => congrFun hx ⟨q, (mem_cells_iff h q).mp hq⟩
+
+/-- Changing only the segment's cells is a move of the segment. -/
+theorem changesOnly_subset_lensMoves (h : Sl) :
+    changesOnly h.cells ⊆ lensMoves (slL h.ptr h.len.val) AnyChange := by
+  rintro ⟨s, t⟩ hx
+  refine ⟨(slL h.ptr h.len.val).get t, trivial, funext fun q => ?_⟩
+  change t q = _
+  rw [slL_set_apply]
+  split_ifs with hq
+  · rfl
+  · exact hx q fun hc => hq ((mem_cells_iff h q).mp hc)
+
+/-- **Aeneas's code on a slice, as a contract, owning the segment**: as `owning_liftSl_sl`, under
+others leaving the segment alone and keeping the frame (`⊢ₛ[owning …]`), so that threads on
+separate segments compose. -/
+theorem owning_liftSl_own {f : Slice U32 → Result (Slice U32)} (h : Sl) (xs ys : List U32)
+    (hf : ∀ a : Slice U32, a.val = xs → ∃ b, f a = ok b ∧ b.val = ys)
+    (hl : ys.length = xs.length) :
+    ∀ R, ⊢ₛ[owning slL h.ptr h.len.val, R] ⦃(⌜xs.length = h.len.val⌝ * seg h.ptr xs) * R⦄
+      (owning h.cells (liftSl f h) : Comp C Unit)
+      ⦃(⌜ys.length = h.len.val⌝ * seg h.ptr ys) * R⦄ := by
+  intro R
+  unfold owning
+  rg_vcgen
+  intro s hs₁
+  obtain rfl := Set.mem_singleton_iff.mp hs₁
+  rename_i hs
+  obtain ⟨hlen, hs⟩ := mem_embed_pureA_sep (by rwa [mul_assoc] at hs)
+  have hh := seg_holds hs
+  obtain ⟨b, hb, hbv⟩ := hf (Slice.from xs (by have := h.len.hmax; scalar_tac))
+    (Slice.from_val _ _)
+  have hok : liftSl f h s = ok ((), s.writeN h.ptr ys) :=
+    liftSl_ok.mpr ⟨_, b, by simpa using hlen, by simpa using hh, hb, by simp [hbv, hl],
+      by rw [hbv]⟩
+  refine ⟨⟨⟨frameRely_subset.trans (lensFixed_subset_keeps h),
+    changesOnly_subset_lensMoves h⟩, _, hok⟩, fun _ y ⟨hrt, m, hm, hy⟩ => ?_⟩
+  rw [hok] at hm
+  obtain rfl := (Prod.mk.inj (Result.ok_injective hm)).2
+  have hys : ys.length = h.len.val := hl.trans hlen
+  rw [seg_eq_slice, hlen] at hs
+  obtain ⟨w, hw⟩ := relRTC_slL hs (changesOnly_subset_lensMoves h) hrt
+  have hwv : w = fun j : ↥(cellsF h.ptr h.len.val : Set Ptr) => segVal h.ptr ys j := by
+    rw [← get_of_focus rfl hw]
+    funext ⟨q, hq⟩
+    obtain ⟨i, hi, rfl⟩ := mem_cellsF.mp hq
+    rw [slL_get, hy _ (Sl.mem_cells.mpr ⟨i, hi, rfl⟩), writeN_at]
+    simp [segVal, Ptr.at, hys ▸ hi]
+  rw [mul_assoc, pureA_sep_of hys, seg_eq_slice, hys, ← hwv]
+  exact hw
+
+/-- A segment owns the slice's footprint. -/
+theorem footprint_seg (p : Ptr) (n : ℕ) (xs : List U32) :
+    Footprint (LensRes.basis (slL p n)) (⌜xs.length = n⌝ * seg p xs) := by
+  by_cases hφ : xs.length = n
+  · rw [pureA_sep_of hφ, seg_eq_slice, hφ]
+    exact footprint_pt _ _
+  · have hb : (⌜xs.length = n⌝ : Assertion (closedResource Mem)) = ⊥ :=
+      le_bot_iff.mp fun r hr => hφ ((pureA_apply _ r).mp hr).1
+    rw [hb, sep_comm, sep_bot]
+    intro x hx
+    exact absurd hx (by simp)
+
+/-- A segment is idempotent. -/
+theorem idem_seg (p : Ptr) (n : ℕ) (xs : List U32) : Idem (⌜xs.length = n⌝ * seg p xs) := by
+  rw [seg_eq_slice]
+  exact idem_sep (idem_pureA _) (idem_pt _ _)
 
 end RGAeneas.Heap

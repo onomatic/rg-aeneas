@@ -63,6 +63,10 @@ not done yet, to compiled code below it.
   conjunction, `split_at_mut` splits ownership, and `rg_vcgen` carries what each call does not
   own as its frame. Without interference, where the relational version allows others to change
   other cells; in under half the proof.
+- Stage 4 (`RGAeneasTest/Heap/HalvesPar.lean`): the two halves as two threads, each owning its
+  half, a slice of memory as one lens. The heap loop's specification under that ownership comes
+  from the relational linking proof, and the threads compose by `sep-rg`'s parallel rule; the
+  threads themselves are written in Lean, as they are not in the Rust.
 
 | Library | What it holds |
 | --- | --- |
