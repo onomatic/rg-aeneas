@@ -6,9 +6,10 @@ Design notes for what `rg-aeneas` does not do yet. Nothing here is built unless 
 
 `ofRust_rgTriple` and `ofRust_rgpTriple` ask that every step the code can take be in the
 guarantee, from any state. Guarantees restricted to an invariant (`rg-algebra`'s `Comp.liftGuar`,
-`RG_Locks`'s `lift_guar`) hold only from the precondition. A rule asking it only there, as
-`Comp.FTripleS.update_lift` does for updates, needs a guarded form of the checked step's weakest
-precondition (`le_wp_atomicRelAssert` uses the whole step relation).
+`RG_Locks`'s `lift_guar`) hold only from the precondition. `rg_vcgen` already asks it only there
+for a checked step (`rg-algebra`'s `le_wp_atomicRelAssert_guarded`) and for a call by its
+separation-logic specification (`sep-rg`'s `wp_call_fam_guarded`); rules of the same form for
+`ofRust` are not written.
 
 ## Divergence
 
@@ -77,11 +78,8 @@ Charon's output, related by refinement to Aeneas's translations. Open:
   coarse steps are proved rather than chosen.
 - **The case study's threads.** `RGAeneasTest/Heap/HalvesPar.lean` runs the two halves as two
   threads written in Lean: Rust's own threads (`std::thread::scope`, say) are not translated.
-  The heap loop's specification under ownership of its segment comes through its relational
-  linking proof, as `rg_vcgen`'s separation-logic engine does not check a store's guarantee
-  from where its index is in bounds; and the two threads are named (`incrBoth`), so that the
-  engine takes their composition by its proved specification rather than each thread by the
-  sequential one also registered.
+  The two threads are named (`incrBoth`), so that the engine takes their composition by its
+  proved specification rather than each thread by the sequential one also registered.
 - **Segments in the entailment.** `rg_vcgen`'s entailment splits structures held through lenses,
   not segments of cells along a list; so a loop's invariant holds the next cell apart
   (`HalvesSL.incr_all_sl`), and joining a cell to a segment, or two segments, is left to the

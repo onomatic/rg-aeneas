@@ -20,7 +20,9 @@ The statements' specifications rely on the environment keeping their own cells. 
 also a slice of memory, one lens (`seg_eq_slice`), so a thread can own it: Aeneas's code on a
 slice has its specification under others leaving the segment alone too (`owning_liftSl_own`),
 and threads on separate segments compose by `sep-rg`'s parallel rule (`footprint_seg`,
-`idem_seg`).
+`idem_seg`). A thread owning a segment loads and stores its cells by their own specifications,
+which fit the owner where the cell is in bounds (`slL_fixes_cell`, `cell_moves_slL`,
+`local_seg`), shown where the call is made.
 -/
 
 open Aeneas Aeneas.Std Result
@@ -409,4 +411,75 @@ theorem idem_seg (p : Ptr) (n : ℕ) (xs : List U32) : Idem (⌜xs.length = n⌝
   rw [seg_eq_slice]
   exact idem_sep (idem_pureA _) (idem_pt _ _)
 
+/-! ### A cell of an owned segment
+
+A thread owning a segment works on its cells one at a time: a cell's specification relies on
+others fixing the cell and guarantees moving it, which fit the segment's owner where the cell
+is in bounds. `rg_vcgen` asks that where the call is made (`SepRG.wp_call_fam_guarded`), and
+the rules below show it there, the bound by `omega`. -/
+
+/-- Others fixing a segment fix each of its cells. -/
+theorem slL_fixes_cell {r : Set (Mem × Mem)} {p : Ptr} {n i : ℕ} (hr : r ⊆ lensFixed (slL p n))
+    (hi : i < n) : r ⊆ lensFixed (cell (p.at i)) :=
+  fun _ hx => congrFun (hr hx) ⟨p.at i, mem_cellsF.mpr ⟨i, hi, rfl⟩⟩
+
+/-- The same, cell by cell, as the rules for local parts ask it. -/
+theorem slL_fixes_cell' {r : Set (Mem × Mem)} {p : Ptr} {n i : ℕ}
+    (hr : r ⊆ lensFixed (slL p n)) (hi : i < n) :
+    ∀ x ∈ r, (cell (p.at i)).get x.2 = (cell (p.at i)).get x.1 :=
+  fun _ hx => slL_fixes_cell hr hi hx
+
+/-- Moving a cell of a segment moves the segment. -/
+theorem cell_moves_slL {p : Ptr} {n i : ℕ} (hi : i < n) :
+    lensMoves (cell (p.at i)) AnyChange ⊆ lensMoves (slL p n) AnyChange := by
+  rintro ⟨s, t⟩ ⟨b, -, hb⟩
+  refine ⟨(slL p n).get t, trivial, funext fun q => ?_⟩
+  simp only at hb ⊢
+  rw [slL_set_apply]
+  split_ifs with hq
+  · rfl
+  · rw [hb, cell_set,
+      Function.update_of_ne fun e => hq (by subst e; exact mem_cellsF.mpr ⟨i, hi, rfl⟩)]
+
+/-- What lies within a segment others fix, they leave alone. -/
+theorem local_seg {r : Set (Mem × Mem)} {p : Ptr} {n : ℕ} (hr : r ⊆ lensFixed (slL p n)) :
+    ∀ {a : ℕ} {ys : List U32}, a + ys.length ≤ n → Local r (seg (p.at a) ys)
+  | _, [], _ => local_emp
+  | a, y :: ys, h => by
+    rw [seg_cons, Ptr.at_at]
+    simp only [List.length_cons] at h
+    exact local_sep (local_pt fun _ hx => slL_fixes_cell hr (by omega) hx)
+      (local_seg hr (by omega))
+
+/-- The same, from the segment's start. -/
+theorem local_seg_start {r : Set (Mem × Mem)} {p : Ptr} {n : ℕ} (hr : r ⊆ lensFixed (slL p n))
+    {ys : List U32} (h : ys.length ≤ n) : Local r (seg p ys) := by
+  simpa using local_seg hr (a := 0) (by omega)
+
 end RGAeneas.Heap
+
+/-- The owner of a segment relies on others fixing a cell of it, in bounds. Matched
+reducibly, so that it fails fast elsewhere. -/
+macro_rules
+  | `(tactic| sl_rely) => `(tactic| first
+      | with_reducible exact RGAeneas.Heap.slL_fixes_cell SepRG.frameRely_subset (by omega)
+      | with_reducible exact RGAeneas.Heap.slL_fixes_cell subset_rfl (by omega))
+
+/-- The same, as `sl_fixes` asks it. -/
+macro_rules
+  | `(tactic| sl_fixes) => `(tactic| first
+      | with_reducible exact RGAeneas.Heap.slL_fixes_cell' SepRG.frameRely_subset (by omega)
+      | with_reducible exact RGAeneas.Heap.slL_fixes_cell' subset_rfl (by omega))
+
+/-- Moving a cell of a segment, in bounds, keeps to its owner's guarantee. -/
+macro_rules
+  | `(tactic| rg_side) => `(tactic|
+      with_reducible exact RGAeneas.Heap.cell_moves_slL (by omega))
+
+/-- Part of a segment others fix, from a cell in bounds or from its start. -/
+macro_rules
+  | `(tactic| sl_local_atom) => `(tactic| first
+      | with_reducible exact RGAeneas.Heap.local_seg SepRG.frameRely_subset (by
+          simp only [List.length_map, List.length_take, List.length_drop]; omega)
+      | with_reducible exact RGAeneas.Heap.local_seg_start SepRG.frameRely_subset (by
+          simp only [List.length_map, List.length_take, List.length_drop]; omega))
