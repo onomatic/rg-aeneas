@@ -1,4 +1,4 @@
-import Aeneas
+import RGAeneasTest.Spike.Low
 
 /-!
 # Spike: a fragment of x86-64
@@ -7,10 +7,11 @@ The bottom of the chain binary ≤ MIR ≤ heap model ≤ Aeneas, for one functi
 `rustc -C opt-level=2` emits for `safe1::incr`, and no more. Memory is bytes; a register holds 64
 bits, a 32-bit write clearing the upper half; of the flags only `ZF` is kept, as only `je` reads
 one. Code is a list of instructions at offsets, transcribed from `objdump -dr`: the disassembler
-is trusted here, a decoder would not be.
+is trusted here, a decoder would not be. Every address is mapped: a fault is not modelled.
 
 A function runs from its entry until `ret`, which returns; a call through a relocation to a
-symbol known to panic panics, with that panic's kind (`panicOf`); anything else (an instruction
+symbol known to panic panics, with that panic's kind (`Low.panicOf`, the symbol named by its path,
+the hash of the build dropped); anything else (an instruction
 not at an offset, a call to an unknown symbol) is `fail .undef`. On the binary's side that is the
 cautious reading: what the model does not know, nothing above it may rely on, since a refinement
 asks a step that does not fail of the concrete side wherever the abstract one does not.
@@ -20,8 +21,7 @@ open Aeneas Aeneas.Std Result
 
 namespace RGAeneasTest.Spike.X86
 
-/-- An address. -/
-abbrev Addr := BitVec 64
+open Low (Addr PMem panicOf)
 
 /-- The registers used. -/
 inductive Reg where
@@ -45,25 +45,6 @@ def read32 (m : Bytes) (a : Addr) : BitVec 32 := m (a + 3) ++ m (a + 2) ++ m (a 
 /-- Writing four bytes from `a`, little-endian. -/
 def write32 (m : Bytes) (a : Addr) (v : BitVec 32) : Bytes := fun x =>
   if (x - a).toNat < 4 then v.extractLsb' (8 * (x - a).toNat) 8 else m x
-
-/-- Reading what was written. -/
-theorem read32_write32_same (m : Bytes) (a : Addr) (v : BitVec 32) :
-    read32 (write32 m a v) a = v := by
-  simp only [read32, write32, add_sub_cancel_left, BitVec.sub_self, BitVec.ofNat_eq_ofNat,
-    BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod, Nat.reduceMul, Nat.reduceLT, ↓reduceIte,
-    Nat.zero_mod, mul_zero]
-  bv_decide
-
-/-- The four bytes from `b` lie outside the four from `a`. -/
-def Apart (a b : Addr) : Prop :=
-  4 ≤ (b - a).toNat ∧ 4 ≤ (b + 1 - a).toNat ∧ 4 ≤ (b + 2 - a).toNat ∧ 4 ≤ (b + 3 - a).toNat
-
-/-- Writing four bytes leaves four apart from them. -/
-theorem read32_write32_apart {m : Bytes} {a b : Addr} (h : Apart a b) (v : BitVec 32) :
-    read32 (write32 m a v) b = read32 m b := by
-  obtain ⟨h0, h1, h2, h3⟩ := h
-  simp only [read32, write32, Nat.not_lt.mpr h0, Nat.not_lt.mpr h1, Nat.not_lt.mpr h2,
-    Nat.not_lt.mpr h3, ite_false]
 
 /-- Writing eight bytes from `a`, little-endian. -/
 def write64 (m : Bytes) (a : Addr) (v : BitVec 64) : Bytes := fun x =>
@@ -99,12 +80,6 @@ abbrev Code := List (Addr × Addr × Instr)
 /-- The instruction at an offset, and its length. -/
 def fetch (code : Code) (pc : Addr) : Option (Addr × Instr) :=
   (code.find? (·.1 == pc)).map (·.2)
-
-/-- The symbols known to panic, and how. -/
-def panicOf : String → Option Error
-  | "_ZN4core9panicking11panic_const24panic_const_add_overflow17h64bf461031f028e0E" =>
-      some .integerOverflow
-  | _ => none
 
 /-- Whether an instruction continues, or the function returns. -/
 inductive Next where
@@ -147,5 +122,18 @@ def run (code : Code) : ℕ → MState → Result MState
       match nx with
       | .cont s' => run code n s'
       | .exit s' => ok s'
+
+/-- Memory as the neutral level sees it: every byte mapped. -/
+def MState.pmem (s : MState) : PMem := fun x => some (s.mem x)
+
+theorem read32_pmem (s : MState) (a : Addr) : Low.read32 s.pmem a = some (read32 s.mem a) := by
+  simp [Low.read32, MState.pmem, read32]
+
+theorem write32_pmem (s : MState) (a : Addr) (v : BitVec 32) :
+    Low.write32 s.pmem a v = some ({ s with mem := write32 s.mem a v } : MState).pmem := by
+  simp only [Low.write32, read32_pmem, Option.some.injEq]
+  funext x
+  simp only [MState.pmem, write32]
+  split_ifs <;> rfl
 
 end RGAeneasTest.Spike.X86

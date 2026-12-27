@@ -69,10 +69,11 @@ not done yet, to compiled code below it.
   owner where its index is in bounds, which the engine asks where the call is made. The threads
   compose by `sep-rg`'s parallel rule; they are written in Lean, as they are not in the Rust.
 - A spike from the binary down (`docs/Spike.md`, `RGAeneasTest/Spike/`): `safe1::incr` compiled
-  to x86-64, related to a MIR model of our own, to the heap model and to Aeneas's translation,
-  each a refinement of the one above, chained. The binary is related to the bytes, not to the
-  meaning of Rust: undefined behaviour is abort, and the one assumption needed was that the cell's
-  bytes lie apart from every other cell's.
+  to x86-64 and to wasm32, both lifted to one machine-neutral program, related from there to a
+  MIR model of our own, to the heap model and to Aeneas's translation, each a refinement of the
+  one above, chained. The binaries are related to their bytes, not to the meaning of Rust:
+  undefined behaviour is abort, and the one assumption needed was that the cell's bytes lie apart
+  from every other cell's.
 
 | Library | What it holds |
 | --- | --- |

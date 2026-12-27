@@ -1,25 +1,17 @@
-import RGAeneasTest.Spike.X86
+import RGAeneasTest.Spike.Low
 import RGAeneasTest.Spike.Mir
 import RGAeneasTest.Heap.Safe1
 
 /-!
-# Spike: `safe1::incr`, from the binary to Aeneas
+# Spike: `safe1::incr`, from the neutral level to Aeneas
 
 `incr(x: &mut u32) { *x = *x + 1 }`, built by `rustc 1.92.0 -C opt-level=2 -C overflow-checks=on`
-(overflow checks on, as in the MIR Charon reads), at each level:
+(overflow checks on, as in the MIR Charon reads). Its builds for x86-64 and for wasm32 lift to the
+same program of the neutral level (`incrLow`), in `Spike/IncrX86.lean` and `Spike/IncrWasm.lean`;
+this file takes it the rest of the way, once for both:
 
-* the binary (`incrCode`), from `objdump -dr -M intel`:
-  ```
-  0:  mov eax, dword ptr [rdi]
-  2:  cmp eax, 0xffffffff
-  5:  je  c
-  7:  inc eax
-  9:  mov dword ptr [rdi], eax
-  b:  ret
-  c:  push rax
-  d:  lea rdi, [rip + .Lanon…]            ; the panic's location
-  14: call qword ptr [rip + panic_const_add_overflow@GOTPCREL]
-  ```
+* the neutral level (`incrLow`): load the cell; if it holds all ones, call the panic; otherwise
+  store one more and return;
 * MIR (`incrBody`), from `charon --print-original-ullbc`:
   ```
   bb0: storage_live(_2); _2 = copy (*x); _3 = copy _2 checked.+ const 1u32;
@@ -30,7 +22,10 @@ import RGAeneasTest.Heap.Safe1
 * the heap model, translated from Charon's LLBC (`Safe1.callIncr`), and Aeneas's translation
   (`Safe1.incrA`), already related (`Safe1.incr_refines`).
 
-Each link is a coupled refinement of one atomic step, and they chain (`incr_chain`).
+Each link is a coupled refinement of one atomic step, and they chain (`low_chain`). A link whose
+coupling is a function of the concrete state, under which the two steps commute, is
+`coupledRef_of_proj`: the neutral level against MIR is one, as is each backend against the
+neutral level.
 -/
 
 open Aeneas Aeneas.Std Result
@@ -41,29 +36,17 @@ namespace RGAeneasTest.Spike.Incr
 
 /-! ### The levels -/
 
-section Levels
+open Low in
+/-- The neutral level's program: the address of `x` in local 0. -/
+def incrLow : Low.Body :=
+  [⟨[.load32 1 (.loc 0)], .br (.eq32 (.loc 1) (.const 0xffffffff#64)) 1 2⟩,
+   ⟨[], .call "core::panicking::panic_const::panic_const_add_overflow"⟩,
+   ⟨[.set 1 (.add32 (.loc 1) (.const 1#64)), .store32 (.loc 0) (.loc 1)], .ret⟩]
 
-open X86
-
-/-- The binary's code. -/
-def incrCode : Code :=
-  [(0x0, 2, .load32 .rax .rdi),
-   (0x2, 3, .cmpImm32 .rax 0xffffffff#32),
-   (0x5, 2, .je 0xc),
-   (0x7, 2, .inc32 .rax),
-   (0x9, 2, .store32 .rdi .rax),
-   (0xb, 1, .ret),
-   (0xc, 1, .push .rax),
-   (0xd, 7, .leaSym .rdi ".data.rel.ro..Lanon.249c29ba9567fa201376343a6c916bb4.1"),
-   (0x14, 6, .callSym
-      "_ZN4core9panicking11panic_const24panic_const_add_overflow17h64bf461031f028e0E")]
-
-/-- A call of the binary on the address `a`: in `rdi`, from the entry. -/
-def callBin (a : Addr) (s : X86.MState) : Result (Unit × X86.MState) := do
-  let s' ← run incrCode 16 { s.set .rdi a with rip := 0 }
-  ok ((), s')
-
-end Levels
+/-- A call of the neutral level's program on the address `a`. -/
+def callLow (a : Low.Addr) (m : Low.PMem) : Result (Unit × Low.PMem) := do
+  let s ← Low.run incrLow 4 0 ⟨fun i => if i = 0 then a else 0, m⟩
+  ok ((), s.mem)
 
 open Mir in
 /-- The MIR body: `x` is local 1. -/
@@ -224,33 +207,7 @@ theorem heap_refines (p : Ptr) (hp : p.IsCell) :
     · rw [callHeap_fail hp hc hr] at h
       simp at h
 
-/-! ### The binary against the MIR -/
-
-section Binary
-
-open X86
-
-/-- **The binary, run**: where the four bytes at `a` are all ones, it panics on overflow;
-otherwise it ends with them one more. -/
-theorem callBin_cases (a : Addr) (s : X86.MState) :
-    (read32 s.mem a = 0xffffffff#32 ∧ callBin a s = fail .integerOverflow) ∨
-      (read32 s.mem a ≠ 0xffffffff#32 ∧ ∃ s', callBin a s = ok ((), s') ∧
-        s'.mem = write32 s.mem a (read32 s.mem a + 1)) := by
-  by_cases h : read32 s.mem a = 0xffffffff#32
-  · left
-    refine ⟨h, ?_⟩
-    simp [callBin, run, fetch, incrCode, exec, MState.set, MState.r32, panicOf, h]
-  · right
-    refine ⟨h, ?_⟩
-    simp [callBin, run, fetch, incrCode, exec, MState.set, MState.r32, panicOf, h]
-
-/-- What the bytes say the cells hold: each cell of `S` a `u32`, at its address. -/
-def absMem (S : Finset Ptr) (addr : Ptr → Addr) (b : Bytes) : Mem := fun q =>
-  if q ∈ S then some (.u32 ⟨read32 b (addr q)⟩) else none
-
-/-- The coupling: memory is what the bytes say. -/
-def BinCpl (S : Finset Ptr) (addr : Ptr → Addr) : Set (X86.MState × Mem) :=
-  {x | x.2 = absMem S addr x.1.mem}
+/-! ### The neutral level against the MIR -/
 
 /-- The MIR on a cell holding `v`: overflow, or the cell one more. -/
 theorem callMir_u32 {p : Ptr} {m : Mem} {v : U32} (hm : m p = some (.u32 v)) :
@@ -271,86 +228,130 @@ theorem callMir_u32 {p : Ptr} {m : Mem} {v : U32} (hm : m p = some (.u32 v)) :
     simp [callMir, Mir.run, incrBody, Mir.stmts, Mir.stmt, Mir.rvalue, Mir.operand, Mir.read,
       Mir.write, Mir.checkedAdd, Function.update_apply, hm, hd, h]
 
-/-- **The binary refines the MIR**, under the coupling that memory is what the bytes say: for a
-cell `p` of `S` at `addr p`, its bytes apart from every other cell's. -/
-theorem bin_refines {S : Finset Ptr} {addr : Ptr → Addr} {p : Ptr} (hpS : p ∈ S)
-    (hapart : ∀ q ∈ S, q ≠ p → Apart (addr p) (addr q)) :
-    CoupledRef (BinCpl S addr)
-      ((ofRust (callBin (addr p)) : Comp (K X86.MState) Unit).run : K X86.MState)
-      ((ofRust (callMir p) : Comp (K Mem) Unit).run) := by
-  have hmp : ∀ b, absMem S addr b p = some (.u32 ⟨read32 b (addr p)⟩) := fun b => by
+/-- The MIR on a cell that is not live: undefined. -/
+theorem callMir_none {p : Ptr} {m : Mem} (hm : m p = none) : callMir p m = fail .undef := by
+  simp [callMir, Mir.run, incrBody, Mir.stmts, Mir.stmt, Mir.rvalue, Mir.operand, Mir.read, hm]
+
+/-- **The neutral level's program, run**: where the four bytes at `a` are not all mapped, it is
+undefined; where they are all ones, it panics on overflow; otherwise it ends with them one more. -/
+theorem callLow_cases (a : Low.Addr) (m : Low.PMem) :
+    (Low.read32 m a = none ∧ callLow a m = fail .undef) ∨
+      (Low.read32 m a = some 0xffffffff#32 ∧ callLow a m = fail .integerOverflow) ∨
+      ∃ v, Low.read32 m a = some v ∧ v ≠ 0xffffffff#32 ∧
+        ∃ m', Low.write32 m a (v + 1) = some m' ∧ callLow a m = ok ((), m') := by
+  cases h : Low.read32 m a with
+  | none =>
+    left
+    simp [callLow, Low.run, incrLow, Low.stmts, Low.stmt, Low.Expr.eval, h]
+  | some v =>
+    by_cases hv : v = 0xffffffff#32
+    · subst hv
+      right; left
+      simp [callLow, Low.run, incrLow, Low.stmts, Low.stmt, Low.Expr.eval, Low.Cond.eval,
+        Low.panicOf, h]
+    · right; right
+      refine ⟨v, rfl, hv, ?_⟩
+      simp [callLow, Low.run, incrLow, Low.stmts, Low.stmt, Low.Expr.eval, Low.Cond.eval,
+        Low.write32, h, hv]
+
+/-- What the bytes say the cells hold: each cell of `S`, at its address, the `u32` its four bytes
+encode, if they are mapped. -/
+def absMem (S : Finset Ptr) (addr : Ptr → Low.Addr) (m : Low.PMem) : Mem := fun q =>
+  if q ∈ S then (Low.read32 m (addr q)).map fun v => .u32 ⟨v⟩ else none
+
+/-- **The neutral level and the MIR agree**, through what the bytes say, for a cell `p` of `S`
+whose bytes lie apart from every other cell's: the same outcome, panics and undefined behaviour
+included. -/
+theorem callLow_absMem {S : Finset Ptr} {addr : Ptr → Low.Addr} {p : Ptr} (hpS : p ∈ S)
+    (hapart : ∀ q ∈ S, q ≠ p → Low.Apart (addr p) (addr q)) (m : Low.PMem) :
+    (do let r ← callLow (addr p) m; ok ((), absMem S addr r.2)) =
+      callMir p (absMem S addr m) := by
+  have hmp : absMem S addr m p = (Low.read32 m (addr p)).map fun v => .u32 ⟨v⟩ := by
     simp [absMem, hpS]
-  refine ofRust_coupledRef ?_ ?_ ?_ ?_
-  · rintro c a a' h h'
-    exact h.trans h'.symm
-  · rintro ⟨c, m⟩ hc hM
-    simp only [BinCpl, Set.mem_ofPred_eq] at hc hM ⊢
-    subst hc
-    rcases callBin_cases (addr p) c with ⟨h, -⟩ | ⟨-, s', hs', -⟩
-    · exfalso
-      rcases hM with ⟨y, hy⟩ | hy <;>
-        simp only [divSet, Set.mem_ofPred_eq, callMir_u32 (hmp _)] at hy <;> simp [h] at hy
-    · exact Or.inl ⟨_, hs'⟩
-  · rintro ⟨c, m⟩ - (hd : callBin _ c = Result.div)
-    exfalso
-    rcases callBin_cases (addr p) c with ⟨-, h⟩ | ⟨-, s', h, -⟩ <;> rw [h] at hd <;> simp at hd
-  · rintro c c' m m' h hc hc'
-    simp only [BinCpl, Set.mem_ofPred_eq] at hc hc'
-    subst hc hc'
-    rcases callBin_cases (addr p) c with ⟨-, h'⟩ | ⟨hne, s', h', hmem⟩
-    · rw [h'] at h
-      simp at h
-    rw [h'] at h
-    obtain rfl := (Prod.mk.inj (Result.ok_injective h)).2
-    rw [callMir_u32 (hmp _), hmem]
-    simp only [hne, ↓reduceIte]
-    congr 2
+  rcases callLow_cases (addr p) m with ⟨h, h'⟩ | ⟨h, h'⟩ | ⟨v, h, hv, m', hw, h'⟩
+  · rw [h', callMir_none (by rw [hmp, h]; rfl)]
+    simp
+  · rw [h', callMir_u32 (by rw [hmp, h]; rfl)]
+    simp
+  · rw [h', callMir_u32 (by rw [hmp, h]; rfl)]
+    rw [bind_ok]
+    simp only [hv, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, true_and]
     funext q
     by_cases hq : q = p
     · subst hq
-      simp [absMem, hpS, read32_write32_same]
+      simp [absMem, hpS, Low.read32_write32_same hw]
     · rw [Function.update_of_ne hq]
       by_cases hqS : q ∈ S
-      · simp [absMem, hqS, read32_write32_apart (hapart q hqS hq)]
+      · simp [absMem, hqS, Low.read32_write32_apart (hapart q hqS hq) hw]
       · simp [absMem, hqS]
 
-/-- **The panics agree**: the binary panics on overflow exactly where the MIR does. -/
-theorem callBin_fail_iff {S : Finset Ptr} {addr : Ptr → Addr} {p : Ptr} (hpS : p ∈ S)
-    (c : X86.MState) :
-    callBin (addr p) c = fail .integerOverflow ↔
-      callMir p (absMem S addr c.mem) = fail .integerOverflow := by
-  have hmp : absMem S addr c.mem p = some (.u32 ⟨read32 c.mem (addr p)⟩) := by
-    simp [absMem, hpS]
-  rw [callMir_u32 hmp]
-  rcases callBin_cases (addr p) c with ⟨h, h'⟩ | ⟨h, s', h', -⟩ <;> simp [h, h']
+/-- Two steps commuting with a function of the concrete state refine each other, coupled by
+it. -/
+theorem coupledRef_of_proj {γ α : Type} {prj : γ → α} {g : γ → Result (Unit × γ)}
+    {f : α → Result (Unit × α)} (h : ∀ c, (do let r ← g c; ok ((), prj r.2)) = f (prj c)) :
+    CoupledRef {y : γ × α | y.2 = prj y.1} ((ofRust g : Comp (K γ) Unit).run : K γ)
+      ((ofRust f : Comp (K α) Unit).run) := by
+  refine ofRust_coupledRef ?_ ?_ ?_ ?_
+  · rintro c a a' (rfl : a = prj c) (rfl : a' = prj c)
+    rfl
+  · rintro ⟨c, a⟩ (rfl : a = prj c) hf
+    have hc := h c
+    cases hg : g c with
+    | ret r => exact Or.inl ⟨r, hg⟩
+    | vis i k =>
+      exfalso
+      rw [hg, bind_vis] at hc
+      rcases hf with ⟨y, hy⟩ | hy
+      · change f (prj c) = ok y at hy
+        rw [← hc] at hy
+        simp at hy
+      · change f (prj c) = Result.div at hy
+        rw [← hc] at hy
+        simp at hy
+    | div => exact Or.inr hg
+  · rintro ⟨c, a⟩ (rfl : a = prj c) (hd : g c = Result.div)
+    change f (prj c) = Result.div
+    rw [← h c, hd]
+    simp
+  · rintro c c' a a' hg (rfl : a = prj c) (rfl : a' = prj c')
+    rw [← h c, hg]
+    simp
 
-/-! ### The chain -/
+/-- **The neutral level refines the MIR**, coupled by what the bytes say. -/
+theorem low_refines {S : Finset Ptr} {addr : Ptr → Low.Addr} {p : Ptr} (hpS : p ∈ S)
+    (hapart : ∀ q ∈ S, q ≠ p → Low.Apart (addr p) (addr q)) :
+    CoupledRef {y : Low.PMem × Mem | y.2 = absMem S addr y.1}
+      ((ofRust (callLow (addr p)) : Comp (K Low.PMem) Unit).run : K Low.PMem)
+      ((ofRust (callMir p)) : Comp (K Mem) Unit).run :=
+  coupledRef_of_proj (callLow_absMem hpS hapart)
 
-/-- **The binary refines Aeneas's `incr`**: the three links chained, their couplings
-composed. -/
-theorem incr_chain {S : Finset Ptr} {addr : Ptr → Addr} {p : Ptr} (hp : p.IsCell) (hpS : p ∈ S)
-    (hapart : ∀ q ∈ S, q ≠ p → Apart (addr p) (addr q)) :
-    CoupledRef (SetRel.comp (SetRel.comp (BinCpl S addr)
-        {y : Mem × Mem | y.1 = y.2 ∧ y.1 ∈ {m | ∀ k, m (loc k) = none}}) (IncrCpl p))
-      ((ofRust (callBin (addr p)) : Comp (K X86.MState) Unit).run : K X86.MState)
+/-! ### The chain from the neutral level -/
+
+/-- The coupling of the neutral level to Aeneas's value: through the MIR and the heap model. -/
+def LowCpl (S : Finset Ptr) (addr : Ptr → Low.Addr) (p : Ptr) : Set (Low.PMem × U32) :=
+  SetRel.comp (SetRel.comp {y : Low.PMem × Mem | y.2 = absMem S addr y.1}
+    {y : Mem × Mem | y.1 = y.2 ∧ y.1 ∈ {m | ∀ k, m (loc k) = none}}) (IncrCpl p)
+
+/-- **The neutral level refines Aeneas's `incr`**: three links chained, for every backend. -/
+theorem low_chain {S : Finset Ptr} {addr : Ptr → Low.Addr} {p : Ptr} (hp : p.IsCell)
+    (hpS : p ∈ S) (hapart : ∀ q ∈ S, q ≠ p → Low.Apart (addr p) (addr q)) :
+    CoupledRef (LowCpl S addr p)
+      ((ofRust (callLow (addr p)) : Comp (K Low.PMem) Unit).run : K Low.PMem)
       ((ofRust incrA : Comp (K U32) Unit).run) :=
-  ((bin_refines hpS hapart).trans (mir_refines p hp)).trans (heap_refines p hp)
+  ((low_refines hpS hapart).trans (mir_refines p hp)).trans (heap_refines p hp)
 
-/-- The composite coupling is the expected one: a machine state is coupled to Aeneas's value
-`v` where the four bytes at `p`'s address hold it, the cells of `S` not being locals. -/
-theorem mem_incr_coupling {S : Finset Ptr} {addr : Ptr → Addr} {p : Ptr} (hpS : p ∈ S)
-    (hS : ∀ q ∈ S, q.IsCell) {c : X86.MState} {v : U32} (hv : read32 c.mem (addr p) = v.bv) :
-    (c, v) ∈ SetRel.comp (SetRel.comp (BinCpl S addr)
-        {y : Mem × Mem | y.1 = y.2 ∧ y.1 ∈ {m | ∀ k, m (loc k) = none}}) (IncrCpl p) := by
-  have hfree : ∀ k, absMem S addr c.mem (loc k) = none := fun k => by
+/-- The coupling is the expected one: memory is coupled to Aeneas's value `v` where the four
+bytes at `p`'s address hold it, the cells of `S` not being locals. -/
+theorem mem_lowCpl {S : Finset Ptr} {addr : Ptr → Low.Addr} {p : Ptr} (hpS : p ∈ S)
+    (hS : ∀ q ∈ S, q.IsCell) {m : Low.PMem} {v : U32} (hv : Low.read32 m (addr p) = some v.bv) :
+    (m, v) ∈ LowCpl S addr p := by
+  have hfree : ∀ k, absMem S addr m (loc k) = none := fun k => by
     simp only [absMem]
     split_ifs with h
     · exact absurd rfl (hS _ h k 0)
     · rfl
-  refine SetRel.prodMk_mem_comp (b := absMem S addr c.mem)
-    (SetRel.prodMk_mem_comp (b := absMem S addr c.mem) rfl ⟨rfl, hfree⟩) ⟨?_, hfree 1⟩
-  simp only [absMem, hpS, ↓reduceIte, hv]
-
-end Binary
+  refine SetRel.prodMk_mem_comp (b := absMem S addr m)
+    (SetRel.prodMk_mem_comp (b := absMem S addr m) rfl ⟨rfl, hfree⟩) ⟨?_, hfree 1⟩
+  simp only [absMem, hpS, ↓reduceIte, hv, Option.map_some]
 
 end RGAeneasTest.Spike.Incr

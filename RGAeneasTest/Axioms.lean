@@ -12,7 +12,8 @@ import RGAeneasTest.Heap.Mixed2Stmt
 import RGAeneasTest.Heap.Halves
 import RGAeneasTest.Heap.HalvesSL
 import RGAeneasTest.Heap.HalvesPar
-import RGAeneasTest.Spike.Incr
+import RGAeneasTest.Spike.IncrX86
+import RGAeneasTest.Spike.IncrWasm
 
 /-!
 # What the package rests on
