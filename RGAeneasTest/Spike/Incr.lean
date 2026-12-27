@@ -1,5 +1,4 @@
-import RGAeneasTest.Spike.Low
-import RGAeneasTest.Spike.Mir
+import RGAeneasTest.Spike.Lower
 import RGAeneasTest.Heap.Safe1
 
 /-!
@@ -7,12 +6,13 @@ import RGAeneasTest.Heap.Safe1
 
 `incr(x: &mut u32) { *x = *x + 1 }`, built by `rustc 1.92.0 -C opt-level=2 -C overflow-checks=on`
 (overflow checks on, as in the MIR Charon reads). Its builds for x86-64 and for wasm32 lift to the
-same program of the neutral level (`incrLow`), in `Spike/IncrX86.lean` and `Spike/IncrWasm.lean`;
+same graph of the neutral level (`incrLow`), in `Spike/IncrX86.lean` and `Spike/IncrWasm.lean`;
 this file takes it the rest of the way, once for both:
 
 * the neutral level (`incrLow`): load the cell; if it holds all ones, call the panic; otherwise
   store one more and return;
-* MIR (`incrBody`), from `charon --print-original-ullbc`:
+* MIR (`incrBody`), from `charon --print-original-ullbc`, lowered to the neutral level
+  (`incrLowered`):
   ```
   bb0: storage_live(_2); _2 = copy (*x); _3 = copy _2 checked.+ const 1u32;
        assert(move _3.1 == false) (overflow) -> bb2 (unwind: bb1)
@@ -22,30 +22,43 @@ this file takes it the rest of the way, once for both:
 * the heap model, translated from Charon's LLBC (`Safe1.callIncr`), and Aeneas's translation
   (`Safe1.incrA`), already related (`Safe1.incr_refines`).
 
-Each link is a coupled refinement of one atomic step, and they chain (`low_chain`). A link whose
-coupling is a function of the concrete state, under which the two steps commute, is
-`coupledRef_of_proj`: the neutral level against MIR is one, as is each backend against the
-neutral level.
+The binary's side and the MIR's meet at the neutral level: `incrLow` and `incrLowered` are two
+graphs of one language, and agree (`callLow_eq_lowered`). From there the lowering's theorem
+(`Lower.run_sim`), proved once for every well-formed body, takes the neutral level to MIR, on
+memory as the bytes say. Each link is a coupled refinement of one atomic step, and they chain
+(`low_chain`). A link whose coupling is a function of the concrete state, under which the two steps
+commute, is `coupledRef_of_proj`: the neutral level against MIR is one, as is each backend against
+the neutral level.
 -/
 
 open Aeneas Aeneas.Std Result
 open RGAlgebra SeqAlgebra RelyGuaranteeAlgebra Presheaf RGAeneas RGAeneas.Heap
 open RGAeneasTest.Heap.Safe1 (callIncr callIncr_ok callIncr_fail incrA IncrCpl)
+open RGAeneasTest.Spike.Lower (absMem)
 
 namespace RGAeneasTest.Spike.Incr
 
 /-! ### The levels -/
 
-open Low in
-/-- The neutral level's program: the address of `x` in local 0. -/
-def incrLow : Low.Body :=
-  [⟨[.load32 1 (.loc 0)], .br (.eq32 (.loc 1) (.const 0xffffffff#64)) 1 2⟩,
-   ⟨[], .call "core::panicking::panic_const::panic_const_add_overflow"⟩,
-   ⟨[.set 1 (.add32 (.loc 1) (.const 1#64)), .store32 (.loc 0) (.loc 1)], .ret⟩]
+/-- The panic of an overflowing addition. -/
+def addOverflow : String := "core::panicking::panic_const::panic_const_add_overflow"
 
-/-- A call of the neutral level's program on the address `a`. -/
+open Low in
+/-- The program both builds lift to, at the neutral level: the address of `x` in variable 0. -/
+def incrLow : Low.Fn where
+  params := [0]
+  rets := []
+  entry := 0
+  nodes := nodesOf
+    [.load32 1 (.var 0) (.node 1),
+     .cond (.eq32 (.var 1) (.const 0xffffffff#64)) (.node 2) (.node 3),
+     .call addOverflow [] [] .err,
+     .basic [(1, .add32 (.var 1) (.const 1#64))] (.node 4),
+     .store32 (.var 0) (.var 1) .ret]
+
+/-- A call of `incrLow` on the address `a`. -/
 def callLow (a : Low.Addr) (m : Low.PMem) : Result (Unit × Low.PMem) := do
-  let s ← Low.run incrLow 4 0 ⟨fun i => if i = 0 then a else 0, m⟩
+  let s ← Low.run (fun _ => none) 8 incrLow (.node 0) ⟨Low.setVars (fun _ => 0) [(0, a)], m⟩
   ok ((), s.mem)
 
 open Mir in
@@ -242,48 +255,106 @@ theorem callLow_cases (a : Low.Addr) (m : Low.PMem) :
   cases h : Low.read32 m a with
   | none =>
     left
-    simp [callLow, Low.run, incrLow, Low.stmts, Low.stmt, Low.Expr.eval, h]
+    simp [callLow, Low.run, incrLow, Low.nodesOf, Low.step, Low.setVars, Low.Expr.eval, h]
   | some v =>
     by_cases hv : v = 0xffffffff#32
     · subst hv
       right; left
-      simp [callLow, Low.run, incrLow, Low.stmts, Low.stmt, Low.Expr.eval, Low.Cond.eval,
-        Low.panicOf, h]
+      simp [callLow, Low.run, incrLow, Low.nodesOf, Low.step, Low.setVars, Low.Expr.eval,
+        addOverflow, Low.panicOf, h]
     · right; right
       refine ⟨v, rfl, hv, ?_⟩
-      simp [callLow, Low.run, incrLow, Low.stmts, Low.stmt, Low.Expr.eval, Low.Cond.eval,
+      simp [callLow, Low.run, incrLow, Low.nodesOf, Low.step, Low.setVars, Low.Expr.eval,
         Low.write32, h, hv]
 
-/-- What the bytes say the cells hold: each cell of `S`, at its address, the `u32` its four bytes
-encode, if they are mapped. -/
-def absMem (S : Finset Ptr) (addr : Ptr → Low.Addr) (m : Low.PMem) : Mem := fun q =>
-  if q ∈ S then (Low.read32 m (addr q)).map fun v => .u32 ⟨v⟩ else none
+/-! ### The MIR lowered, and the two meeting -/
 
-/-- **The neutral level and the MIR agree**, through what the bytes say, for a cell `p` of `S`
-whose bytes lie apart from every other cell's: the same outcome, panics and undefined behaviour
-included. -/
+/-- The MIR's locals' types: `x` a pointer, `_2` a `u32`, `_3` the checked sum. -/
+def incrTy : ℕ → Lower.Ty
+  | 1 => .ptr
+  | 2 => .u32
+  | 3 => .u32bool
+  | _ => .unit
+
+/-- The locals written on entry to each block. -/
+def incrInit : ℕ → List ℕ
+  | 0 => [1]
+  | 2 => [1, 3]
+  | _ => []
+
+/-- **The MIR is well formed.** -/
+theorem incr_wf : Lower.checkBody incrTy incrInit incrBody = true := by decide
+
+/-- The MIR, lowered. -/
+def incrLowered : Low.Fn := Lower.lower incrBody [1]
+
+/-- A call of `incrLowered` on the address `a`: in local 1's variable. -/
+def callLowered (a : Low.Addr) (m : Low.PMem) : Result (Unit × Low.PMem) := do
+  let s ← Low.run (fun _ => none) 20 incrLowered (.node (Nat.pair 0 0))
+    ⟨Low.setVars (fun _ => 0) [(Lower.v0 1, a)], m⟩
+  ok ((), s.mem)
+
+theorem carry_one (v : BitVec 32) : 4294967296 ≤ v.toNat + 1 ↔ v = 0xffffffff#32 := by
+  constructor
+  · intro h
+    apply BitVec.eq_of_toNat_eq
+    have := v.isLt
+    simp only [BitVec.toNat_ofNat]
+    omega
+  · rintro rfl
+    decide
+
+/-- **What the binaries lift to and the MIR lowered agree**, two graphs of the neutral level. -/
+theorem callLow_eq_lowered (a : Low.Addr) (m : Low.PMem) : callLow a m = callLowered a m := by
+  rcases callLow_cases a m with ⟨h, h'⟩ | ⟨h, h'⟩ | ⟨v, h, hv, m', hw, h'⟩ <;> rw [h']
+  · simp [callLowered, incrLowered, Lower.lower, Lower.lowerBlock, Lower.lowerStmt, incrBody,
+      Lower.derefOf, Lower.v0, Low.run, Low.step, Low.setVars, Low.Expr.eval, h]
+  · simp [callLowered, incrLowered, Lower.lower, Lower.lowerBlock, Lower.lowerStmt, incrBody,
+      Lower.derefOf, Lower.opExpr, Lower.placeExpr, Lower.v0, Lower.v1, Lower.panicSym, Low.run,
+      Low.step, Low.setVars, Low.Expr.eval, Low.panicOf, h]
+  · have hw' : Low.write32 m a (v + 1#32) = some m' := hw
+    simp [callLowered, incrLowered, Lower.lower, Lower.lowerBlock, Lower.lowerStmt, incrBody,
+      Lower.derefOf, Lower.opExpr, Lower.placeExpr, Lower.v0, Lower.v1, Low.run, Low.step,
+      Low.setVars, Low.Expr.eval, carry_one, h, hv, hw']
+
+/-- **The MIR lowered and the MIR agree**, through what the bytes say, the cells' bytes lying
+apart: `Lower.run_sim` for this body. -/
+theorem callLowered_absMem {S : Finset Ptr} {addr : Ptr → Low.Addr} {p : Ptr} (hpS : p ∈ S)
+    (hS : ∀ q ∈ S, ∀ r ∈ S, r ≠ q → Low.Apart (addr q) (addr r)) (m : Low.PMem) :
+    (do let r ← callLowered (addr p) m; ok ((), absMem S addr r.2)) =
+      callMir p (absMem S addr m) := by
+  have hI : Lower.Inv S addr incrTy (incrInit 0)
+      ⟨Low.setVars (fun _ => 0) [(Lower.v0 1, addr p)], m⟩
+      ⟨absMem S addr m, fun i => if i = 1 then some (.val (.ptr p)) else none⟩ := by
+    refine ⟨rfl, fun i hi => ?_⟩
+    simp only [incrInit, List.mem_singleton] at hi
+    subst hi
+    exact (Lower.enc_of_ne (by decide)).mpr ⟨_, rfl, p, hpS, rfl, by simp [Low.setVars]⟩
+  have hd : Mir.run incrBody 4 0
+      ⟨absMem S addr m, fun i => if i = 1 then some (.val (.ptr p)) else none⟩ ≠ div := by
+    intro h
+    have hc : callMir p (absMem S addr m) = div := by
+      simp only [callMir, h, bind_div]
+    cases hr : Low.read32 m (addr p) with
+    | none =>
+      rw [callMir_none (by simp [absMem, hpS, hr])] at hc
+      simp at hc
+    | some v =>
+      rw [callMir_u32 (v := ⟨v⟩) (by simp [absMem, hpS, hr])] at hc
+      split_ifs at hc <;> simp at hc
+  have h := Lower.run_sim hS incr_wf (K := 5) (by decide) (by decide) [1] 4 0 _ _ 20 hI hd
+    (by decide)
+  have h' := congrArg (fun r => Aeneas.Std.bind r fun x => ok ((), x)) h
+  simpa [callLowered, callMir, incrLowered, Aeneas.Std.bind_assoc, Aeneas.Std.bind_tc_eq] using h'
+
+/-- **The neutral level and the MIR agree**, through what the bytes say, the cells' bytes lying
+apart: the same outcome, panics and undefined behaviour included. -/
 theorem callLow_absMem {S : Finset Ptr} {addr : Ptr → Low.Addr} {p : Ptr} (hpS : p ∈ S)
-    (hapart : ∀ q ∈ S, q ≠ p → Low.Apart (addr p) (addr q)) (m : Low.PMem) :
+    (hS : ∀ q ∈ S, ∀ r ∈ S, r ≠ q → Low.Apart (addr q) (addr r)) (m : Low.PMem) :
     (do let r ← callLow (addr p) m; ok ((), absMem S addr r.2)) =
       callMir p (absMem S addr m) := by
-  have hmp : absMem S addr m p = (Low.read32 m (addr p)).map fun v => .u32 ⟨v⟩ := by
-    simp [absMem, hpS]
-  rcases callLow_cases (addr p) m with ⟨h, h'⟩ | ⟨h, h'⟩ | ⟨v, h, hv, m', hw, h'⟩
-  · rw [h', callMir_none (by rw [hmp, h]; rfl)]
-    simp
-  · rw [h', callMir_u32 (by rw [hmp, h]; rfl)]
-    simp
-  · rw [h', callMir_u32 (by rw [hmp, h]; rfl)]
-    rw [bind_ok]
-    simp only [hv, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, true_and]
-    funext q
-    by_cases hq : q = p
-    · subst hq
-      simp [absMem, hpS, Low.read32_write32_same hw]
-    · rw [Function.update_of_ne hq]
-      by_cases hqS : q ∈ S
-      · simp [absMem, hqS, Low.read32_write32_apart (hapart q hqS hq) hw]
-      · simp [absMem, hqS]
+  rw [callLow_eq_lowered]
+  exact callLowered_absMem hpS hS m
 
 /-- Two steps commuting with a function of the concrete state refine each other, coupled by
 it. -/
@@ -319,11 +390,11 @@ theorem coupledRef_of_proj {γ α : Type} {prj : γ → α} {g : γ → Result (
 
 /-- **The neutral level refines the MIR**, coupled by what the bytes say. -/
 theorem low_refines {S : Finset Ptr} {addr : Ptr → Low.Addr} {p : Ptr} (hpS : p ∈ S)
-    (hapart : ∀ q ∈ S, q ≠ p → Low.Apart (addr p) (addr q)) :
+    (hS : ∀ q ∈ S, ∀ r ∈ S, r ≠ q → Low.Apart (addr q) (addr r)) :
     CoupledRef {y : Low.PMem × Mem | y.2 = absMem S addr y.1}
       ((ofRust (callLow (addr p)) : Comp (K Low.PMem) Unit).run : K Low.PMem)
       ((ofRust (callMir p)) : Comp (K Mem) Unit).run :=
-  coupledRef_of_proj (callLow_absMem hpS hapart)
+  coupledRef_of_proj (callLow_absMem hpS hS)
 
 /-! ### The chain from the neutral level -/
 
@@ -334,11 +405,11 @@ def LowCpl (S : Finset Ptr) (addr : Ptr → Low.Addr) (p : Ptr) : Set (Low.PMem 
 
 /-- **The neutral level refines Aeneas's `incr`**: three links chained, for every backend. -/
 theorem low_chain {S : Finset Ptr} {addr : Ptr → Low.Addr} {p : Ptr} (hp : p.IsCell)
-    (hpS : p ∈ S) (hapart : ∀ q ∈ S, q ≠ p → Low.Apart (addr p) (addr q)) :
+    (hpS : p ∈ S) (hS : ∀ q ∈ S, ∀ r ∈ S, r ≠ q → Low.Apart (addr q) (addr r)) :
     CoupledRef (LowCpl S addr p)
       ((ofRust (callLow (addr p)) : Comp (K Low.PMem) Unit).run : K Low.PMem)
       ((ofRust incrA : Comp (K U32) Unit).run) :=
-  ((low_refines hpS hapart).trans (mir_refines p hp)).trans (heap_refines p hp)
+  ((low_refines hpS hS).trans (mir_refines p hp)).trans (heap_refines p hp)
 
 /-- The coupling is the expected one: memory is coupled to Aeneas's value `v` where the four
 bytes at `p`'s address hold it, the cells of `S` not being locals. -/

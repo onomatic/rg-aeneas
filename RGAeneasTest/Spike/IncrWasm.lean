@@ -68,12 +68,13 @@ theorem wasm_refines (a : BitVec 32) :
 /-- **The wasm32 function refines Aeneas's `incr`**: the backend's link, then the shared chain,
 cells at `i32` addresses. -/
 theorem incr_chain {S : Finset Ptr} {waddr : Ptr → BitVec 32} {p : Ptr} (hp : p.IsCell)
-    (hpS : p ∈ S) (hapart : ∀ q ∈ S, q ≠ p → Low.Apart (addr (waddr p)) (addr (waddr q))) :
+    (hpS : p ∈ S)
+    (hS : ∀ q ∈ S, ∀ r ∈ S, r ≠ q → Low.Apart (addr (waddr q)) (addr (waddr r))) :
     CoupledRef (SetRel.comp {y : State × Low.PMem | y.2 = y.1.mem}
         (LowCpl S (addr ∘ waddr) p))
       ((ofRust (callWasm (waddr p)) : Comp (K State) Unit).run : K State)
       ((ofRust incrA : Comp (K U32) Unit).run) :=
-  (wasm_refines (waddr p)).trans (low_chain (addr := addr ∘ waddr) hp hpS hapart)
+  (wasm_refines (waddr p)).trans (low_chain (addr := addr ∘ waddr) hp hpS hS)
 
 /-- The coupling is the expected one: a state is coupled to Aeneas's value `v` where the four
 bytes at `p`'s address are mapped and hold it. -/

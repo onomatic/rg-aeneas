@@ -4,15 +4,21 @@ import Aeneas
 # Spike: a machine-neutral level
 
 Where the backends meet, below MIR: what is left of a machine once a backend's own ways are lifted
-away (flags, an operand stack, a decoder). Locals hold words; memory is bytes, at the addresses
-that are mapped; a function is blocks, each ending in a return, a branch, or a call that does not
-return. Each backend proves its code refines a program here (`Spike/X86.lean`,
-`Spike/Wasm.lean`); the link from here up is proved once.
+away (flags, an operand stack, a decoder), shaped as seL4's GraphLang is. A function has parameter
+and result variables and a graph of nodes at addresses: a simultaneous assignment of variables, a
+load, a store, a two-way branch, or a call with argument and result variables. Each node continues
+to another node, to the function's return (`ret`), or to undefined behaviour (`err`). Variables
+hold words; memory is bytes, at the addresses that are mapped, and is shared rather than passed:
+a call does not take it as an argument.
+
+Each backend proves its code refines a graph here (`Spike/X86.lean`, `Spike/Wasm.lean`), and MIR
+is lowered to one (`Spike/Lower.lean`): the two meet in this language.
 
 Addresses are 64 bits. A backend with narrower ones zero-extends them, so the bytes from an
 address never wrap past the top: as in wasm, where an access past the end of memory traps. An
-access to a byte that is not mapped is `fail .undef`, abort; so is a call to a symbol not known
-to panic. A call to one that is panics with its kind (`panicOf`).
+access to a byte that is not mapped is `fail .undef`, abort, as is `err`; so is a call to a symbol
+neither in the program nor known to panic. A call to one that is panics with its kind
+(`panicOf`).
 -/
 
 open Aeneas Aeneas.Std Result
@@ -70,87 +76,103 @@ def panicOf : String → Option Error
   | "core::panicking::panic_const::panic_const_add_overflow" => some .integerOverflow
   | _ => none
 
-/-- A word: what a local holds. -/
+/-- A word: what a variable holds. -/
 abbrev Word := BitVec 64
 
-/-- An expression over the locals. -/
+/-- An expression over the variables. -/
 inductive Expr where
-  | loc (i : ℕ)
+  | var (i : ℕ)
   | const (v : Word)
   /-- Addition of the low 32 bits, zero-extended. -/
   | add32 (a b : Expr)
+  /-- Whether that addition overflows: `1` or `0`. -/
+  | carry32 (a b : Expr)
+  /-- Whether the low 32 bits are equal: `1` or `0`. -/
+  | eq32 (a b : Expr)
 
 /-- An expression's value. -/
 def Expr.eval (l : ℕ → Word) : Expr → Word
-  | .loc i => l i
+  | .var i => l i
   | .const v => v
   | .add32 a b => ((a.eval l).setWidth 32 + (b.eval l).setWidth 32).setWidth 64
+  | .carry32 a b =>
+    if 2 ^ 32 ≤ ((a.eval l).setWidth 32).toNat + ((b.eval l).setWidth 32).toNat then 1 else 0
+  | .eq32 a b => if (a.eval l).setWidth 32 = (b.eval l).setWidth 32 then 1 else 0
 
-/-- A condition: equality of the low 32 bits. -/
-inductive Cond where
-  | eq32 (a b : Expr)
-
-/-- A condition's value. -/
-def Cond.eval (l : ℕ → Word) : Cond → Bool
-  | .eq32 a b => (a.eval l).setWidth 32 == (b.eval l).setWidth 32
-
-/-- A statement. -/
-inductive Stmt where
-  | set (d : ℕ) (e : Expr)
-  /-- Load four bytes, zero-extended, into a local. -/
-  | load32 (d : ℕ) (a : Expr)
-  /-- Store the low four bytes of a value. -/
-  | store32 (a v : Expr)
-
-/-- A terminator. -/
-inductive Term where
+/-- Where a node continues. -/
+inductive Target where
+  | node (n : ℕ)
   | ret
-  | br (c : Cond) (t f : ℕ)
-  /-- A call that does not return. -/
-  | call (sym : String)
+  | err
 
-/-- A basic block. -/
-structure Block where
-  stmts : List Stmt
-  term : Term
+/-- A node. -/
+inductive Node where
+  /-- Set the variables, all at once, to the expressions' values. -/
+  | basic (asg : List (ℕ × Expr)) (next : Target)
+  /-- Load four bytes, zero-extended, into a variable. -/
+  | load32 (d : ℕ) (a : Expr) (next : Target)
+  /-- Store the low four bytes of a value. -/
+  | store32 (a v : Expr) (next : Target)
+  /-- Continue to `t` where `c` is not zero, to `f` where it is. -/
+  | cond (c : Expr) (t f : Target)
+  /-- Call `fn` with the arguments' values, setting `rets` to its results. -/
+  | call (fn : String) (args : List Expr) (rets : List ℕ) (next : Target)
 
-/-- A function body: its blocks, the first the entry. -/
-abbrev Body := List Block
+/-- A function: its parameter and result variables, and its nodes. -/
+structure Fn where
+  params : List ℕ
+  rets : List ℕ
+  nodes : ℕ → Option Node
+  entry : ℕ
 
-/-- A state: the function's locals, and memory. -/
+/-- A function's nodes, from a list. -/
+def nodesOf (l : List Node) : ℕ → Option Node := fun n => l[n]?
+
+/-- A program: its functions, by name. -/
+abbrev Prog := String → Option Fn
+
+/-- A state: the function's variables, and memory. -/
 structure State where
-  locals : ℕ → Word
+  vars : ℕ → Word
   mem : PMem
 
-/-- One statement. -/
-def stmt (s : State) : Stmt → Result State
-  | .set d e => ok { s with locals := Function.update s.locals d (e.eval s.locals) }
-  | .load32 d a => match read32 s.mem (a.eval s.locals) with
-    | some v => ok { s with locals := Function.update s.locals d (v.setWidth 64) }
-    | none => fail .undef
-  | .store32 a v => match write32 s.mem (a.eval s.locals) ((v.eval s.locals).setWidth 32) with
-    | some m => ok { s with mem := m }
-    | none => fail .undef
+/-- Setting variables to values, the first of a variable's settings winning. -/
+def setVars (l : ℕ → Word) : List (ℕ × Word) → ℕ → Word
+  | [] => l
+  | (i, w) :: rest => Function.update (setVars l rest) i w
 
-/-- A block's statements. -/
-def stmts (s : State) : List Stmt → Result State
-  | [] => ok s
-  | st :: sts => do
-    let s ← stmt s st
-    stmts s sts
-
-/-- Run from block `b` until it returns, for at most `n` blocks; past them, running forever. -/
-def run (body : Body) : ℕ → ℕ → State → Result State
-  | 0, _, _ => div
-  | n + 1, b, s => match body[b]? with
+/-- One node that is not a call. -/
+def step (nd : Node) (s : State) : Result (Target × State) :=
+  match nd with
+  | .basic asg t =>
+    ok (t, { s with vars := setVars s.vars (asg.map fun x => (x.1, x.2.eval s.vars)) })
+  | .load32 d a t => match read32 s.mem (a.eval s.vars) with
+    | some v => ok (t, { s with vars := Function.update s.vars d (v.setWidth 64) })
     | none => fail .undef
-    | some blk => do
-      let s ← stmts s blk.stmts
-      match blk.term with
-      | .ret => ok s
-      | .br c t f => run body n (if c.eval s.locals then t else f) s
-      | .call sym => match panicOf sym with
+  | .store32 a v t => match write32 s.mem (a.eval s.vars) ((v.eval s.vars).setWidth 32) with
+    | some m => ok (t, { s with mem := m })
+    | none => fail .undef
+  | .cond c t f => ok (if c.eval s.vars ≠ 0 then t else f, s)
+  | .call .. => fail .undef
+
+/-- Run a function from a target until it returns, for at most `n` nodes in a row; past them,
+running forever. -/
+def run (P : Prog) : ℕ → Fn → Target → State → Result State
+  | _, _, .ret, s => ok s
+  | _, _, .err, _ => fail .undef
+  | 0, _, .node _, _ => div
+  | n + 1, f, .node i, s => match f.nodes i with
+    | none => fail .undef
+    | some (.call g args rets t) => match P g with
+      | some fg => do
+        let s' ← run P n fg (.node fg.entry)
+          ⟨setVars (fun _ => 0) (fg.params.zip (args.map (·.eval s.vars))), s.mem⟩
+        run P n f t ⟨setVars s.vars (rets.zip (fg.rets.map s'.vars)), s'.mem⟩
+      | none => match panicOf g with
         | some e => fail e
         | none => fail .undef
+    | some nd => do
+      let r ← step nd s
+      run P n f r.1 r.2
 
 end RGAeneasTest.Spike.Low

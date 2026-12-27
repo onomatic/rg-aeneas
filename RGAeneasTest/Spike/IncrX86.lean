@@ -73,11 +73,11 @@ theorem bin_refines (a : Low.Addr) :
 
 /-- **The x86-64 binary refines Aeneas's `incr`**: the backend's link, then the shared chain. -/
 theorem incr_chain {S : Finset Ptr} {addr : Ptr → Low.Addr} {p : Ptr} (hp : p.IsCell)
-    (hpS : p ∈ S) (hapart : ∀ q ∈ S, q ≠ p → Low.Apart (addr p) (addr q)) :
+    (hpS : p ∈ S) (hS : ∀ q ∈ S, ∀ r ∈ S, r ≠ q → Low.Apart (addr q) (addr r)) :
     CoupledRef (SetRel.comp {y : MState × Low.PMem | y.2 = y.1.pmem} (LowCpl S addr p))
       ((ofRust (callBin (addr p)) : Comp (K MState) Unit).run : K MState)
       ((ofRust incrA : Comp (K U32) Unit).run) :=
-  (bin_refines (addr p)).trans (low_chain hp hpS hapart)
+  (bin_refines (addr p)).trans (low_chain hp hpS hS)
 
 /-- The coupling is the expected one: a machine state is coupled to Aeneas's value `v` where the
 four bytes at `p`'s address hold it. -/
